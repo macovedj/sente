@@ -1,0 +1,15 @@
+# Build and dependency output
+node_modules/
+target/
+.wjs-pm-rollback/
+.wjs-pm-stage/
+.wjs-pm-lock
+dist/
+.wrangler/
+.dev.vars
+.dev.vars.*
+
+# Local settings and keys, kept out of commits
+.env
+.env.*
+!.env.example

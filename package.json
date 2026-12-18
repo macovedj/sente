@@ -1,0 +1,18 @@
+{
+  "name": "sente-baduk",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "test": "node --test",
+    "build": "node scripts/build.js",
+    "preview": "npm run build && npx wrangler@4 dev",
+    "deploy": "npm run build && npx wrangler@4 deploy"
+  },
+  "dependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "goban-engine": "^8.3.441"
+  }
+}

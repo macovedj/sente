@@ -1,0 +1,12 @@
+name = "sente-baduk"
+main = "worker.js"
+compatibility_date = "2025-12-01"
+keep_vars = true
+
+[secrets]
+required = ["OGS_CLIENT_ID", "OGS_CLIENT_SECRET", "SESSION_SECRET"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
