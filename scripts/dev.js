@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname,resolve,sep } from 'node:path';
 import { build } from './build.js';
-import worker from '../worker.js';
+import worker, { FriendCalls } from '../worker.js';
 
 await build();
 const explicitPort=process.argv.indexOf('--port');
@@ -17,10 +17,15 @@ const assets={async fetch(req){
     return new Response(await readFile(file),{headers:{'content-type':types[extname(file)]||'application/octet-stream'}});
   } catch { return new Response('Not found',{status:404}); }
 }};
+const localCalls=new FriendCalls();
+const friendCallsBinding={idFromName:name=>name,get:()=>({fetch:(input,init)=>localCalls.fetch(new Request(input,init))})};
 createServer(async (req,res)=>{
   try {
     const url=new URL(req.url,`http://${req.headers.host}`);
-    const result=await worker.fetch(new Request(url,{method:req.method,headers:req.headers}),{...process.env,ASSETS:assets});
+    const chunks=[];
+    if(req.method!=='GET'&&req.method!=='HEAD') for await (const chunk of req) chunks.push(chunk);
+    const body=chunks.length?Buffer.concat(chunks):undefined;
+    const result=await worker.fetch(new Request(url,{method:req.method,headers:req.headers,body}),{...process.env,ASSETS:assets,FRIEND_CALLS:friendCallsBinding});
     for(const [name,value] of result.headers) if(name!=='set-cookie') res.setHeader(name,value);
     const cookies=result.headers.getSetCookie();
     if(cookies.length) res.setHeader('set-cookie',cookies);

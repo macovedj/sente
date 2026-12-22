@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker from '../worker.js';
+import worker, { FriendCalls } from '../worker.js';
 
 const host='https://sente.example';
 const request=(path,options)=>new Request(host+path,options);
@@ -124,4 +124,84 @@ test('public OGS player, history, and SGF proxy endpoints validate inputs and fi
   const sRes=await worker.fetch(request('/api/ogs/sgf?id=101'),{});
   assert.equal(sRes.status,200);
   assert.equal(await sRes.text(),'(;GM[1]SZ[19];B[pd];W[dd])');
+});
+
+test('OGS friends, correspondence challenge, and FriendCalls signaling lifecycle',async t=>{
+  const doStore=new Map();
+  const callsDo=new FriendCalls({storage:{get:k=>doStore.get(k),put:(k,v)=>doStore.set(k,v)}});
+  const callsBinding={idFromName:n=>n,get:()=>({fetch:(input,init)=>callsDo.fetch(new Request(input,init))})};
+  const fullEnv={...env,FRIEND_CALLS:callsBinding};
+
+  let meId=99, meName='alice';
+  let challengedPayload=null;
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    const u=new URL(url);
+    if(u.pathname==='/oauth2/token/') return Response.json({access_token:`token-${meId}`,expires_in:1200});
+    if(u.pathname==='/api/v1/me') return Response.json({id:meId,username:meName});
+    if(u.pathname==='/api/v1/me/friends') {
+      return Response.json({results:[{id:200,username:'bob',ranking:22.4,ratings:{overall:{rating:1380,deviation:60}}}]});
+    }
+    if(u.pathname==='/api/v1/players/200/challenge') {
+      assert.equal(init.method,'POST');
+      challengedPayload=JSON.parse(init.body);
+      return Response.json({challenge:777});
+    }
+    throw new Error(`Unexpected upstream URL: ${url}`);
+  });
+
+  async function signIn(id,name) {
+    meId=id; meName=name;
+    const login=await worker.fetch(request('/api/ogs/login'),fullEnv);
+    const state=new URL(login.headers.get('location')).searchParams.get('state');
+    const nonce=login.headers.getSetCookie()[0].split(';')[0];
+    const cb=await worker.fetch(request(`/api/ogs/callback?code=abc&state=${state}`,{headers:{cookie:nonce}}),fullEnv);
+    return cb.headers.getSetCookie().find(c=>c.startsWith('sente_session=')).split(';')[0];
+  }
+
+  const aliceCookie=await signIn(99,'alice');
+  const bobCookie=await signIn(200,'bob');
+
+  // Friends list
+  const fr=await worker.fetch(request('/api/ogs/friends',{headers:{cookie:aliceCookie}}),fullEnv);
+  assert.equal(fr.status,200);
+  const frData=await fr.json();
+  assert.equal(frData.friends.length,1);
+  assert.equal(frData.friends[0].username,'bob');
+
+  // Correspondence challenge
+  const ch=await worker.fetch(request('/api/ogs/challenge',{method:'POST',headers:{origin:host,cookie:aliceCookie,'content-type':'application/json'},body:JSON.stringify({friendId:200,size:19})}),fullEnv);
+  assert.equal(ch.status,200);
+  assert.equal(challengedPayload.game.width,19);
+  assert.equal(challengedPayload.game.ranked,false);
+  assert.equal(challengedPayload.game.time_control_parameters.initial_time,259200);
+
+  // FriendCalls signaling: invite -> offer -> bob polls -> answer -> alice polls -> end
+  const callPost=(cookie,body)=>worker.fetch(request('/api/calls',{method:'POST',headers:{origin:host,cookie,'content-type':'application/json'},body:JSON.stringify(body)}),fullEnv);
+
+  // Wrong origin rejected
+  assert.equal((await worker.fetch(request('/api/calls',{method:'POST',headers:{origin:'https://evil.example',cookie:aliceCookie,'content-type':'application/json'},body:JSON.stringify({action:'poll'})}),fullEnv)).status,403);
+  // Non-friend rejected
+  assert.equal((await callPost(aliceCookie,{action:'invite',friendId:999,mode:'audio'})).status,403);
+
+  const inv=await (await callPost(aliceCookie,{action:'invite',friendId:200,mode:'audio'})).json();
+  assert.equal(inv.call.state,'ringing');
+  assert.equal(inv.call.callee.username,'bob');
+
+  const off=await (await callPost(aliceCookie,{action:'offer',id:inv.call.id,sdp:'v=0-offer'})).json();
+  assert.equal(off.call.offer,'v=0-offer');
+
+  const bobPoll=await (await callPost(bobCookie,{action:'poll'})).json();
+  assert.equal(bobPoll.call.id,inv.call.id);
+  assert.equal(bobPoll.call.offer,'v=0-offer');
+
+  const ans=await (await callPost(bobCookie,{action:'answer',id:inv.call.id,sdp:'v=0-answer'})).json();
+  assert.equal(ans.call.state,'active');
+  assert.equal(ans.call.answer,'v=0-answer');
+
+  const alicePoll=await (await callPost(aliceCookie,{action:'poll'})).json();
+  assert.equal(alicePoll.call.answer,'v=0-answer');
+
+  await callPost(aliceCookie,{action:'end',id:inv.call.id});
+  const afterEnd=await (await callPost(bobCookie,{action:'poll'})).json();
+  assert.equal(afterEnd.call,null);
 });

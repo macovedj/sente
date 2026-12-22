@@ -10,3 +10,7 @@ required = ["OGS_CLIENT_ID", "OGS_CLIENT_SECRET", "SESSION_SECRET"]
 directory = "./dist"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
+
+[[durable_objects.bindings]]
+name = "FRIEND_CALLS"
+class_name = "FriendCalls"

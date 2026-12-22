@@ -1,6 +1,9 @@
 const OGS = 'https://online-go.com';
 const SESSION = 'sente_session';
 const STATE = 'sente_oauth';
+const RING_TTL = 60_000;
+const ACTIVE_TTL = 45_000;
+const MAX_SDP = 65_536;
 const utf8 = new TextEncoder();
 const text = new TextDecoder();
 const encode = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -34,18 +37,18 @@ async function unseal(value,secret) {
 class OgsHttpError extends Error {
   constructor(status) { super('OGS request failed'); this.status=status; }
 }
-async function fetchOgs(path,access,accept='application/json') {
+async function fetchOgs(path,access,accept='application/json',extra={}) {
   const url=path.startsWith(`${OGS}/`)?path:OGS+path;
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),10000);
-  const reqHeaders={accept};
+  const reqHeaders={accept,...extra.headers};
   if(access) reqHeaders.authorization=`Bearer ${access}`;
-  const options={headers:reqHeaders,redirect:'manual',signal:controller.signal};
+  const options={method:extra.method||'GET',body:extra.body,headers:reqHeaders,redirect:'manual',signal:controller.signal};
   try {
     let res=await fetch(url,options);
     const location=res.headers.get('location');
-    // Only follow a canonical trailing slash on this exact OGS endpoint.
-    if([301,302,303,307,308].includes(res.status)&&location&&new URL(location,url).href===`${url}/`) {
+    // Only follow a canonical trailing slash on GET for this exact OGS endpoint.
+    if(options.method==='GET'&&[301,302,303,307,308].includes(res.status)&&location&&new URL(location,url).href===`${url}/`) {
       res=await fetch(`${url}/`,options);
     }
     if(!res.ok) throw new OgsHttpError(res.status);
@@ -54,6 +57,37 @@ async function fetchOgs(path,access,accept='application/json') {
 }
 async function getOgs(path,access) {
   return await (await fetchOgs(path,access,'application/json')).json();
+}
+async function postOgs(path,access,payload) {
+  const res=await fetchOgs(path,access,'application/json',{
+    method:'POST',
+    headers:{'content-type':'application/json'},
+    body:JSON.stringify(payload)
+  });
+  return await res.json().catch(()=>({}));
+}
+async function listFriends(access) {
+  const friends=[];
+  let nextPath='/api/v1/me/friends?page_size=100';
+  for(let page=0; page<5 && nextPath; page++) {
+    const data=await getOgs(nextPath,access);
+    const rows=Array.isArray(data)?data:Array.isArray(data?.results)?data.results:[];
+    for(const item of rows) {
+      const id=Number(item?.id);
+      if(!Number.isSafeInteger(id)||id<=0||typeof item?.username!=='string'||!item.username) continue;
+      friends.push({
+        id,
+        username:item.username.slice(0,64),
+        ranking:Number.isFinite(Number(item.ranking))?Number(item.ranking):undefined,
+        rank:Number.isFinite(Number(item.rank))?Number(item.rank):undefined,
+        professional:Boolean(item.professional||item.pro),
+        ratings:item.ratings?.overall?{overall:{rating:Number(item.ratings.overall.rating),deviation:Number(item.ratings.overall.deviation)}}:undefined
+      });
+    }
+    if(typeof data?.next==='string'&&data.next.startsWith(`${OGS}/api/v1/`)) nextPath=data.next;
+    else nextPath='';
+  }
+  return friends;
 }
 class OAuthFailure extends Error {
   constructor(reason) { super(reason); this.reason=reason; }
@@ -92,15 +126,159 @@ async function acceptCode(url,env,code) {
   return {age, value:await seal({access:token.access_token,user:{id:me.id,username:me.username},expires:Date.now()+age*1000},env.SESSION_SECRET)};
 }
 
+// Signaling Durable Object for WebRTC friend audio/video calls.
+export class FriendCalls {
+  constructor(state) {
+    this.state=state;
+    this.calls=null;
+  }
+
+  async _load() {
+    if(this.calls) return this.calls;
+    const stored=await this.state?.storage?.get('calls');
+    this.calls=new Map(Array.isArray(stored)?stored:[]);
+    return this.calls;
+  }
+
+  async _save() {
+    if(!this.state?.storage||!this.calls) return;
+    await this.state.storage.put('calls',[...this.calls.entries()]);
+  }
+
+  _prune(now) {
+    let changed=false;
+    for(const [id,call] of this.calls) {
+      const ttl=call.state==='ringing'?RING_TTL:ACTIVE_TTL;
+      if(now-call.updatedAt>ttl) { this.calls.delete(id); changed=true; }
+    }
+    return changed;
+  }
+
+  _findForUser(userId) {
+    for(const call of this.calls.values()) {
+      if(call.caller.id===userId||call.callee.id===userId) return call;
+    }
+    return null;
+  }
+
+  _publicCall(call) {
+    if(!call) return null;
+    return {
+      id:call.id,
+      mode:call.mode,
+      state:call.state,
+      caller:call.caller,
+      callee:call.callee,
+      offer:call.offer,
+      answer:call.answer
+    };
+  }
+
+  async fetch(request) {
+    const body=await request.json().catch(()=>null);
+    if(!body||typeof body.action!=='string') return json({error:'Invalid call request.'},400);
+    await this._load();
+    const now=Date.now();
+    let dirty=this._prune(now);
+
+    if(body.action==='poll') {
+      const userId=Number(body.user?.id);
+      const call=this._findForUser(userId);
+      if(call) {
+        call.updatedAt=now;
+        dirty=true;
+      }
+      if(dirty) await this._save();
+      return json({call:this._publicCall(call)});
+    }
+
+    if(body.action==='invite') {
+      const {caller,callee,mode}=body;
+      if(!caller?.id||!callee?.id||caller.id===callee.id||!['audio','video'].includes(mode)) {
+        return json({error:'Invalid call invitation.'},400);
+      }
+      if(this._findForUser(caller.id)) {
+        if(dirty) await this._save();
+        return json({error:'Finish the current call first.'},409);
+      }
+      if(this._findForUser(callee.id)) {
+        if(dirty) await this._save();
+        return json({error:'Your friend is already on another call.'},409);
+      }
+      const call={
+        id:crypto.randomUUID(),
+        mode,
+        state:'ringing',
+        caller:{id:Number(caller.id),username:String(caller.username)},
+        callee:{id:Number(callee.id),username:String(callee.username)},
+        offer:null,
+        answer:null,
+        createdAt:now,
+        updatedAt:now
+      };
+      this.calls.set(call.id,call);
+      await this._save();
+      return json({call:this._publicCall(call)});
+    }
+
+    if(body.action==='offer') {
+      const call=this.calls.get(String(body.id||''));
+      if(!call||call.caller.id!==Number(body.user?.id)||call.state!=='ringing') {
+        if(dirty) await this._save();
+        return json({error:'That call is no longer ringing.'},404);
+      }
+      if(typeof body.sdp!=='string'||!body.sdp||body.sdp.length>MAX_SDP) {
+        return json({error:'Invalid call offer.'},400);
+      }
+      call.offer=body.sdp;
+      call.updatedAt=now;
+      await this._save();
+      return json({call:this._publicCall(call)});
+    }
+
+    if(body.action==='answer') {
+      const call=this.calls.get(String(body.id||''));
+      if(!call||call.callee.id!==Number(body.user?.id)||call.state!=='ringing'||!call.offer) {
+        if(dirty) await this._save();
+        return json({error:'That call is no longer available.'},404);
+      }
+      if(typeof body.sdp!=='string'||!body.sdp||body.sdp.length>MAX_SDP) {
+        return json({error:'Invalid call answer.'},400);
+      }
+      call.answer=body.sdp;
+      call.state='active';
+      call.updatedAt=now;
+      await this._save();
+      return json({call:this._publicCall(call)});
+    }
+
+    if(body.action==='end') {
+      const userId=Number(body.user?.id);
+      const call=body.id?this.calls.get(String(body.id)):this._findForUser(userId);
+      if(call&&(call.caller.id===userId||call.callee.id===userId)) {
+        this.calls.delete(call.id);
+        dirty=true;
+      }
+      if(dirty) await this._save();
+      return json({ok:true,call:null});
+    }
+
+    return json({error:'Unsupported call action.'},400);
+  }
+}
+
 export default {
   async fetch(request,env) {
     const url=new URL(request.url);
     if(!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     const configured=Boolean(env.OGS_CLIENT_ID&&env.OGS_CLIENT_SECRET&&env.SESSION_SECRET?.length>=32);
     const path=url.pathname;
-    if(request.method!==(path==='/api/ogs/logout'?'POST':'GET')) return json({error:'Method not allowed'},405);
+    const postRoutes=['/api/ogs/logout','/api/ogs/challenge','/api/calls'];
+    const isPost=postRoutes.includes(path);
+    if(request.method!==(isPost?'POST':'GET')) return json({error:'Method not allowed'},405);
+    if(isPost && request.headers.get('Origin')!==url.origin) return json({error:'Origin not allowed'},403);
+
     if(path==='/api/ogs/logout') {
-      if(request.headers.get('Origin')!==url.origin) return json({error:'Origin not allowed'},403);
       return json({ok:true},200,{'Set-Cookie':cookie(SESSION,'',0,url)});
     }
     if(path==='/api/ogs/login') {
@@ -125,10 +303,12 @@ export default {
         return fail(error instanceof OAuthFailure ? error.reason : 'error');
       }
     }
-    const apiRoutes=['/api/session','/api/ogs/games','/api/ogs/socket','/api/ogs/player','/api/ogs/history','/api/ogs/sgf'];
+
+    const apiRoutes=['/api/session','/api/ogs/games','/api/ogs/socket','/api/ogs/friends','/api/ogs/challenge','/api/calls','/api/ogs/player','/api/ogs/history','/api/ogs/sgf'];
     if(!apiRoutes.includes(path)) return json({error:'Not found'},404);
     const session=configured?await unseal(getCookie(request,SESSION),env.SESSION_SECRET):null;
     if(path==='/api/session') return json({configured,user:session?.user||null});
+
     if(path==='/api/ogs/player') {
       const username=String(url.searchParams.get('username')||'').trim();
       if(!username||username.length>64||/[\r\n]/.test(username)) return json({error:'Enter a valid OGS username.'},400);
@@ -180,11 +360,8 @@ export default {
             });
             if(games.length>=limit) break;
           }
-          if(typeof data.next==='string'&&data.next.startsWith(`${OGS}/api/v1/`)) {
-            nextPath=data.next;
-          } else {
-            nextPath='';
-          }
+          if(typeof data.next==='string'&&data.next.startsWith(`${OGS}/api/v1/`)) nextPath=data.next;
+          else nextPath='';
         }
         return json({player_id:playerId,games});
       } catch(error) {
@@ -206,8 +383,81 @@ export default {
         return json({error:'Could not download game SGF from OGS.'},502);
       }
     }
+
     if(!session) return json({error:'Reconnect your OGS account to continue.'},401);
+
+    if(path==='/api/calls') {
+      if(!env.FRIEND_CALLS) return json({error:'Friend calls are not configured on this deployment.'},503);
+      const body=await request.json().catch(()=>null);
+      if(!body||typeof body.action!=='string') return json({error:'Invalid call request.'},400);
+      const stub=env.FRIEND_CALLS.get(env.FRIEND_CALLS.idFromName('global'));
+      try {
+        if(body.action==='invite') {
+          const friendId=Number(body.friendId);
+          const mode=body.mode;
+          if(!Number.isSafeInteger(friendId)||friendId<=0||friendId===session.user.id||!['audio','video'].includes(mode)) {
+            return json({error:'Choose a valid friend and call mode.'},400);
+          }
+          const friends=await listFriends(session.access);
+          const friend=friends.find(f=>f.id===friendId);
+          if(!friend) return json({error:'You can only call players on your OGS friends list.'},403);
+          return await stub.fetch('https://friend-calls/internal',{
+            method:'POST',
+            headers:{'content-type':'application/json'},
+            body:JSON.stringify({action:'invite',caller:session.user,callee:{id:friend.id,username:friend.username},mode})
+          });
+        }
+        return await stub.fetch('https://friend-calls/internal',{
+          method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({...body,user:session.user})
+        });
+      } catch { return json({error:'Could not reach the call service right now.'},502); }
+    }
+
+    if(path==='/api/ogs/challenge') {
+      const body=await request.json().catch(()=>null);
+      const friendId=Number(body?.friendId), size=Number(body?.size);
+      if(!Number.isSafeInteger(friendId)||friendId<=0||friendId===session.user.id||![9,13,19].includes(size)) {
+        return json({error:'Choose a valid friend and board size.'},400);
+      }
+      try {
+        const result=await postOgs(`/api/v1/players/${friendId}/challenge`,session.access,{
+          game:{
+            name:'Sente correspondence',
+            rules:'japanese',
+            ranked:false,
+            width:size,
+            height:size,
+            handicap:0,
+            komi_auto:'automatic',
+            disable_analysis:false,
+            time_control:'fischer',
+            time_control_parameters:{
+              system:'fischer',
+              speed:'correspondence',
+              time_control:'fischer',
+              initial_time:259200,
+              time_increment:86400,
+              max_time:604800,
+              pause_on_weekends:false
+            }
+          },
+          initialized:false,
+          challenger_color:'automatic'
+        });
+        return json({ok:true,challenge:result?.challenge ?? null,game:result?.game ?? null});
+      } catch(error) {
+        if(error instanceof OgsHttpError && error.status===403) return json({error:'OGS refused the challenge. Check your friend’s challenge settings.'},403);
+        return json({error:'OGS did not accept the challenge. Try sending it on OGS.'},502);
+      }
+    }
+
     try {
+      if(path==='/api/ogs/friends') {
+        const friends=await listFriends(session.access);
+        return json({friends});
+      }
       if(path==='/api/ogs/socket') {
         const data=await getOgs('/api/v1/ui/config',session.access);
         if(typeof data.user_jwt!=='string'||!data.user_jwt) throw new Error('Missing socket token');
