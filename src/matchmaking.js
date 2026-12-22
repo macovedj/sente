@@ -69,7 +69,7 @@ export function watchMatch({socket, credentials, userId, preferences, resume=fal
       const {jwt}=await credentials();
       if(closed||attempt!==generation||!socket.connected) return;
       if(!jwt) throw new Error('Missing OGS session');
-      socket.send('authenticate',{jwt,client:'Sente',client_version:'0.1.0'},(account,error)=>{
+      socket.send('authenticate',{jwt,client:'GoTogether',client_version:'0.1.0'},(account,error)=>{
         if(closed||attempt!==generation||!socket.connected) return;
         if(error||Number(account?.id)!==Number(userId)) {
           if(!sent) finish('error','OGS did not accept your session. Reconnect your OGS account.');

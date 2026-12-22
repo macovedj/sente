@@ -1,4 +1,4 @@
-/* Sente Tsumego Studio — warm paper & jade styling matching Sente */
+/* GoTogether Tsumego Studio — warm paper & jade styling matching GoTogether */
 .tsu-hidden { display: none !important; }
 
 .tsu-header {
@@ -631,4 +631,352 @@
   .tsu-list-card {
     max-height: 360px;
   }
+}
+
+/* Mid-game Tsumego radar & board region highlight */
+.tsu-badge-live {
+  background: #e1efe6;
+  color: #1f5443;
+}
+
+.tsu-live-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: #eef4ef;
+  border: 1px solid #c9dcd0;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.live-tsumego {
+  padding: 13px 14px;
+  display: grid;
+  gap: 9px;
+}
+
+.live-tsumego.has-match {
+  border-color: #bfd6c8;
+  background: linear-gradient(180deg, #f6faf7, var(--paper));
+}
+
+.live-toggle {
+  border: 1px solid var(--line);
+  background: #f5f4ef;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.live-toggle.active {
+  background: #e2eee6;
+  border-color: #bdd5c6;
+  color: var(--accent);
+}
+
+.live-tsumego-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.live-tsumego-list {
+  display: grid;
+  gap: 8px;
+}
+
+.live-tsumego-item {
+  border: 1px solid #dce6df;
+  border-radius: 8px;
+  background: var(--paper);
+  padding: 9px 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.live-tsumego-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.live-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: #eef2ee;
+  color: var(--accent);
+}
+
+.live-pill.hot {
+  background: #f9ebd8;
+  color: #8b4c14;
+}
+
+.live-pill.rank {
+  background: #f1efe9;
+  color: #4f5651;
+}
+
+.live-dismiss {
+  width: 24px;
+  min-height: 24px !important;
+  color: var(--muted);
+}
+
+.live-dismiss svg {
+  width: 14px;
+  height: 14px;
+}
+
+.live-tsumego-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.live-tsumego-title .stone {
+  width: 12px;
+  height: 12px;
+}
+
+.live-tsumego-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.live-tsumego-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.live-tsumego-actions .button {
+  flex: 1;
+  min-height: 31px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.live-tsumego-actions .active-toggle {
+  background: #e3eee7;
+  border-color: #9ec0ae;
+  color: var(--accent);
+}
+
+.tsumego-region {
+  position: absolute;
+  border: 2px solid #254f4a;
+  background: rgba(52, 125, 115, 0.16);
+  border-radius: 8px;
+  box-shadow: 0 0 0 2px rgba(255, 254, 250, 0.55);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.nav-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: #dce7e0;
+  color: var(--accent);
+}
+
+.nav-pill[hidden] {
+  display: none;
+}
+
+.live-history-link {
+  border: 0;
+  background: #edf3ee;
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-size: 11px;
+  font-weight: 750;
+  text-align: left;
+  transition: background 120ms ease;
+}
+
+.live-history-link:hover {
+  background: #e1ece4;
+}
+
+/* Game History & Radar Findings view */
+.hist-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.hist-filter {
+  border: 1px solid var(--line);
+  background: #f5f4ef;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.hist-filter.active {
+  background: #e3eee7;
+  border-color: #b7d2c2;
+  color: var(--accent);
+}
+
+.hist-detail {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+
+.hist-game-head {
+  padding: 16px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.hist-game-info h2 {
+  font-family: 'Space Grotesk Variable', sans-serif;
+  font-size: 24px;
+  line-height: 1.2;
+  letter-spacing: -0.04em;
+  margin: 0 0 6px;
+}
+
+.hist-game-sub {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.hist-game-sub span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hist-game-sub .stone {
+  width: 11px;
+  height: 11px;
+}
+
+.hist-game-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.hist-game-actions .button {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.hist-delete {
+  color: #8b3b2c;
+}
+
+.hist-status {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent);
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #eef4ef;
+  border: 1px solid #d1e2d7;
+}
+
+.hist-findings-section {
+  display: grid;
+  gap: 10px;
+}
+
+.hist-findings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hist-findings-head h3 {
+  margin: 0;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hist-findings-head h3 svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
+.hist-findings-head > span {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 650;
+}
+
+.hist-findings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.hist-finding-card {
+  padding: 13px 14px;
+  display: grid;
+  gap: 7px;
+}
+
+.hist-finding-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.hist-finding-actions .button {
+  flex: 1;
+  min-height: 33px;
+  padding: 0 10px;
+  font-size: 11.5px;
 }

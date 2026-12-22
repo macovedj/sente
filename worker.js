@@ -1,6 +1,6 @@
 const OGS = 'https://online-go.com';
-const SESSION = 'sente_session';
-const STATE = 'sente_oauth';
+const SESSION = 'gotogether_session';
+const STATE = 'gotogether_oauth';
 const RING_TTL = 60_000;
 const ACTIVE_TTL = 45_000;
 const MAX_SDP = 65_536;
@@ -424,7 +424,7 @@ export default {
       try {
         const result=await postOgs(`/api/v1/players/${friendId}/challenge`,session.access,{
           game:{
-            name:'Sente correspondence',
+            name:'GoTogether correspondence',
             rules:'japanese',
             ranked:false,
             width:size,

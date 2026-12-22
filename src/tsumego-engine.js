@@ -1,4 +1,7 @@
 // Pure Go rules, SGF mainline parser, coordinate symmetries, and interactive tsumego solver
+import { playStoneSound } from './sound.js';
+
+export { playStoneSound };
 
 export const COLS_HUMAN = 'ABCDEFGHJKLMNOPQRST';
 
@@ -39,41 +42,6 @@ export function invTransformXY(x, y, sym, size = 19) {
   else if (r === 3) { const t = tx; tx = size - 1 - ty; ty = t; }
   if (sym & 4) { const t = tx; tx = ty; ty = t; }
   return [tx, ty];
-}
-
-let audioCtx = null;
-export function playStoneSound(type = 'move') {
-  if (typeof window === 'undefined') return;
-  try {
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    const now = audioCtx.currentTime;
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    if (type === 'ok') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(523.25, now);
-      osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.12);
-      gain.gain.setValueAtTime(0.07, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    } else if (type === 'fail') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(220, now);
-      osc.frequency.exponentialRampToValueAtTime(140, now + 0.16);
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-    } else {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(340 + Math.random() * 60, now);
-      osc.frequency.exponentialRampToValueAtTime(110, now + 0.045);
-      gain.gain.setValueAtTime(0.1, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-    }
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start(now);
-    osc.stop(now + 0.26);
-  } catch { /* ignore audio restrictions */ }
 }
 
 export class GoRules {
@@ -368,7 +336,7 @@ export class TsumegoSession {
 
     const pt = this.toCanonicalPt(gx, gy);
     this.movesPlayed.push({ xy: [gx, gy], color: this.nextColor, num: this.movesPlayed.length + 1 });
-    if (this.soundEnabled) playStoneSound('move');
+    if (this.soundEnabled) playStoneSound('move', { captured: res.captured.length, enabled: true });
 
     const curNode = this._getNode(this.nodeId);
     const subs = curNode ? curNode.subs || [] : [];

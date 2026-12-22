@@ -8,13 +8,14 @@ await build();
 const explicitPort=process.argv.indexOf('--port');
 const port=Number(explicitPort>=0?process.argv[explicitPort+1]:process.env.PORT||5173);
 const root=resolve('dist');
-const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
+const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.webmanifest':'application/manifest+json; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
 const assets={async fetch(req){
   try {
     const path=decodeURIComponent(new URL(req.url).pathname);
     const file=resolve(root,`.${path==='/'?'/index.html':path}`);
     if (!file.startsWith(root+sep)) return new Response('Not found',{status:404});
-    return new Response(await readFile(file),{headers:{'content-type':types[extname(file)]||'application/octet-stream'}});
+    const extra=path==='/sw.js'||path==='/manifest.webmanifest'?{'cache-control':'no-cache'}:{};
+    return new Response(await readFile(file),{headers:{'content-type':types[extname(file)]||'application/octet-stream',...extra}});
   } catch { return new Response('Not found',{status:404}); }
 }};
 const localCalls=new FriendCalls();
@@ -32,4 +33,4 @@ createServer(async (req,res)=>{
     res.statusCode=result.status;
     res.end(req.method==='HEAD'?undefined:Buffer.from(await result.arrayBuffer()));
   } catch { res.writeHead(500); res.end('Preview error'); }
-}).listen(port,'0.0.0.0',()=>console.log(`Sente preview: http://localhost:${port} (restart to rebuild)`));
+}).listen(port,'0.0.0.0',()=>console.log(`GoTogether preview: http://localhost:${port} (restart to rebuild)`));

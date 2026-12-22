@@ -3,6 +3,10 @@ import { cp, mkdir, writeFile } from 'node:fs/promises';
 export async function build() {
   await mkdir('dist/vendor', {recursive:true});
   await cp('index.html','dist/index.html');
+  await cp('favicon.svg','dist/favicon.svg');
+  await cp('manifest.webmanifest','dist/manifest.webmanifest');
+  await cp('sw.js','dist/sw.js');
+  await cp('icons','dist/icons',{recursive:true});
   await cp('src','dist/src',{recursive:true});
   await cp('data','dist/data',{recursive:true});
   for(const font of ['plus-jakarta-sans','space-grotesk']) {

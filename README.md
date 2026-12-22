@@ -1,6 +1,6 @@
-# Sente
+# GoTogether
 
-A browser Baduk board for two players on one device and a lightweight client for existing [Online Go Server (OGS)](https://online-go.com) games. No account is required for local play.
+A browser Baduk board for playing Go together locally or on the [Online Go Server (OGS)](https://online-go.com), with friend calls, chat, and tsumego study. No account is required for local play.
 
 ## Run locally
 
@@ -28,7 +28,7 @@ Use the local OGS application's ID and secret, and generate a separate session s
 
 ## Deploy to Cloudflare Workers
 
-1. Choose the Worker name in `wrangler.toml` and get its URL in Cloudflare. If the Worker does not exist yet, create it in the dashboard first so you can add secrets before deploying Sente. To use a custom domain, attach it in Cloudflare before registering the callback.
+1. Choose the Worker name in `wrangler.toml` and get its URL in Cloudflare. If the Worker does not exist yet, create it in the dashboard first so you can add secrets before deploying GoTogether. To use a custom domain, attach it in Cloudflare before registering the callback.
 2. In the [OGS OAuth application manager](https://online-go.com/oauth2/applications/), register a **confidential** application with an **authorization code** grant. Add the exact callback URL: `https://YOUR-WORKER-HOST/api/ogs/callback`.
 3. Set `OGS_CLIENT_ID`, `OGS_CLIENT_SECRET`, and `SESSION_SECRET` on the deployed Worker. In the Cloudflare dashboard, go to **Workers & Pages → your Worker → Settings → Variables and Secrets**, add each variable as type **Secret**, then save or deploy the changes. This avoids Wrangler's localhost login callback when working in a remote development environment.
 
@@ -48,6 +48,6 @@ Use the local OGS application's ID and secret, and generate a separate session s
 
 - Open an existing game by ID or URL, or select a game from your active games after sign-in.
 - Watch public games without signing in. If you are a player, send moves, pass or resign over the OGS WebSocket. OGS remains authoritative for the game state.
-- Start or accept challenges on OGS, then open the game in Sente. Finish scoring on OGS. Sente doesn't display online clocks, so use the official client for live or blitz play.
+- Start or accept challenges on OGS, then open the game in GoTogether. Finish scoring on OGS.
 
 The automated checks mock OGS; real OAuth credentials and access to OGS are needed for an end-to-end test.

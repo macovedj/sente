@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { FriendCalls } from '../worker.js';
 
-const host='https://sente.example';
+const host='https://gotogether.example';
 const request=(path,options)=>new Request(host+path,options);
 const env={OGS_CLIENT_ID:'test-id',OGS_CLIENT_SECRET:'test-secret',SESSION_SECRET:'test-session-key-at-least-32-characters'};
 
@@ -41,7 +41,7 @@ test('OAuth state, token exchange, encrypted session, OGS data and logout',async
   assert.equal(globalThis.fetch.mock.callCount(),0);
   const callback=await worker.fetch(request(`/api/ogs/callback?code=abc&state=${state}`,{headers:{cookie:nonce}}),env);
   assert.equal(callback.headers.get('location'),'/?ogs=connected');
-  const sealed=callback.headers.getSetCookie().find(c=>c.startsWith('sente_session='));
+  const sealed=callback.headers.getSetCookie().find(c=>c.startsWith('gotogether_session='));
   assert.match(sealed,/HttpOnly; SameSite=Lax; Secure/);
   assert.ok(!sealed.includes('test-access-token'));
   const cookie=sealed.split(';')[0];
@@ -155,7 +155,7 @@ test('OGS friends, correspondence challenge, and FriendCalls signaling lifecycle
     const state=new URL(login.headers.get('location')).searchParams.get('state');
     const nonce=login.headers.getSetCookie()[0].split(';')[0];
     const cb=await worker.fetch(request(`/api/ogs/callback?code=abc&state=${state}`,{headers:{cookie:nonce}}),fullEnv);
-    return cb.headers.getSetCookie().find(c=>c.startsWith('sente_session=')).split(';')[0];
+    return cb.headers.getSetCookie().find(c=>c.startsWith('gotogether_session=')).split(';')[0];
   }
 
   const aliceCookie=await signIn(99,'alice');

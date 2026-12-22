@@ -10,7 +10,7 @@ import {
   ptToXY,
   xyToHuman,
 } from '../src/tsumego-engine.js';
-import { buildProblemIndex, matchGame } from '../src/tsumego-matcher.js';
+import { buildProblemIndex, matchGame, matchPosition } from '../src/tsumego-matcher.js';
 
 test('dihedral symmetries round-trip cleanly across all 8 transforms', () => {
   for (let sym = 0; sym < 8; sym++) {
@@ -126,4 +126,74 @@ test('packed 101weiqi index loads cleanly and matches a synthetic corner game', 
   assert.equal(matches[0].problem_id, 27425);
   assert.equal(matches[0].outcome_tag, 'PLAYED_TEXTBOOK_TRAP');
   assert.equal(xyToHuman(...ptToXY(sample.best_line[0])), matches[0].sol0_human);
+});
+
+test('matchPosition detects a live mid-game tsumego with symmetry, color swap, and last-move proximity', () => {
+  const lib = JSON.parse(readFileSync(new URL('../data/tsumego/index.json', import.meta.url), 'utf8'));
+  const sample = lib.problems.find(p => p.id === 27425);
+  assert.ok(sample);
+  const bookBySlug = Object.fromEntries(lib.books.map(b => [b.slug, b]));
+  const idx = buildProblemIndex([sample]);
+
+  // Place sample rotated 180 degrees (sym=2) and color-swapped onto a live 19x19 flat board
+  const flat = new Int8Array(19 * 19);
+  for (const pt of sample.B) {
+    const [x, y] = transformXY(...ptToXY(pt), 2, 19);
+    flat[y * 19 + x] = 2; // swapped Black -> White
+  }
+  for (const pt of sample.W) {
+    const [x, y] = transformXY(...ptToXY(pt), 2, 19);
+    flat[y * 19 + x] = 1; // swapped White -> Black
+  }
+  const toPlay = sample.blackfirst ? 2 : 1;
+  const [sx, sy] = transformXY(...ptToXY(sample.best_line[0]), 2, 19);
+  const lastMove = [Math.max(0, sx - 1), sy];
+
+  const found = matchPosition(
+    { board: flat, toPlay, lastMove, moveNum: 42 },
+    [sample],
+    idx,
+    bookBySlug,
+    { targetRankNum: -8 },
+  );
+  assert.equal(found.length, 1);
+  assert.equal(found[0].problem_id, 27425);
+  assert.equal(found[0].outcome_tag, 'LIVE_POSITION');
+  assert.equal(found[0].color_swapped, true);
+  assert.equal(found[0].near_last, true);
+  assert.equal(found[0].move_num, 42);
+  assert.equal(found[0].sol0_human, xyToHuman(sx, sy));
+  assert.match(found[0].region, /corner|side|Center/);
+
+  // Non-19x19 boards and sparse boards return no matches
+  const small9 = Array.from({ length: 9 }, () => Array(9).fill(0));
+  assert.deepEqual(matchPosition({ board: small9, toPlay: 1 }, [sample], idx, bookBySlug), []);
+  assert.deepEqual(matchPosition({ board: new Int8Array(361), toPlay: 1 }, [sample], idx, bookBySlug), []);
+
+  // Occupying the solution intersection suppresses the match
+  flat[sy * 19 + sx] = toPlay;
+  assert.deepEqual(matchPosition({ board: flat, toPlay, lastMove, moveNum: 43 }, [sample], idx, bookBySlug), []);
+});
+
+test('matchPosition runs quickly against the full 5,635-problem index on a live 2D board', () => {
+  const lib = JSON.parse(readFileSync(new URL('../data/tsumego/index.json', import.meta.url), 'utf8'));
+  const sample = lib.problems.find(p => p.id === 27425);
+  const bookBySlug = Object.fromEntries(lib.books.map(b => [b.slug, b]));
+  const idx = buildProblemIndex(lib.problems);
+
+  const board = Array.from({ length: 19 }, () => Array(19).fill(0));
+  for (const pt of sample.B) { const [x, y] = ptToXY(pt); board[y][x] = 1; }
+  for (const pt of sample.W) { const [x, y] = ptToXY(pt); board[y][x] = 2; }
+  const toPlay = sample.blackfirst ? 1 : 2;
+  const [sx, sy] = ptToXY(sample.best_line[0]);
+
+  const found = matchPosition(
+    { board, toPlay, lastMove: [sx, sy], moveNum: 28 },
+    lib.problems,
+    idx,
+    bookBySlug,
+    { targetRankNum: -8, maxResults: 3 },
+  );
+  assert.ok(found.length >= 1);
+  assert.ok(found.some(m => m.problem_id === 27425));
 });

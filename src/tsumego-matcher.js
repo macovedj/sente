@@ -727,3 +727,277 @@ export function attachRecurringCounts(matches) {
   for (const m of matches) m.recurring_games = counts.get(m.problem_id) || 1;
   return matches;
 }
+
+function describeRegion(bbox, geom) {
+  const [x1, y1, x2, y2] = bbox;
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
+  const horiz = cx < 6.5 ? 'left' : cx > 11.5 ? 'right' : 'center';
+  const vert = cy < 6.5 ? 'upper' : cy > 11.5 ? 'lower' : 'middle';
+  if (geom === 'corner' || (horiz !== 'center' && vert !== 'middle')) {
+    const v = vert === 'upper' ? 'Upper' : vert === 'lower' ? 'Lower' : '';
+    const h = horiz === 'left' ? 'left' : horiz === 'right' ? 'right' : '';
+    if (v && h) return `${v}-${h} corner`;
+  }
+  if (geom === 'side') {
+    if (y1 <= 3) return 'Top side';
+    if (y2 >= 15) return 'Bottom side';
+    if (x1 <= 3) return 'Left side';
+    if (x2 >= 15) return 'Right side';
+  }
+  if (vert === 'upper' && horiz === 'center') return 'Top side';
+  if (vert === 'lower' && horiz === 'center') return 'Bottom side';
+  if (horiz === 'left' && vert === 'middle') return 'Left side';
+  if (horiz === 'right' && vert === 'middle') return 'Right side';
+  return 'Center';
+}
+
+function scoreLiveMatch(m, prob, lastMove, targetRankNum = -8) {
+  const [sx, sy] = m.sol0;
+  const [bx1, by1, bx2, by2] = m.bbox;
+  const lx = lastMove && lastMove[0] >= 0 ? lastMove[0] : -100;
+  const ly = lastMove && lastMove[1] >= 0 ? lastMove[1] : -100;
+  const nearLast = lx >= 0 && (
+    Math.max(Math.abs(lx - sx), Math.abs(ly - sy)) <= 4 ||
+    (lx >= bx1 - 1 && lx <= bx2 + 1 && ly >= by1 - 1 && ly <= by2 + 1)
+  );
+
+  let geo =
+    40.0 * m.recall +
+    30.0 * m.coreRecall +
+    15.0 * m.bboxPrec +
+    Math.min(18.0, 1.8 * m.totalMatched) -
+    20.0 * m.conflictAll -
+    8.0 * m.extraTight -
+    10.0 * m.extraAdj;
+
+  if (m.coreRecall === 1.0 && m.conflictAll === 0 && m.extraAdj === 0) geo += 5.0;
+  if (geo < 80.0) return null;
+
+  const localBonus = nearLast ? 8.0 : 0.0;
+  const rn = prob.rank_num ?? -8;
+  const lo = targetRankNum - 7;
+  const hi = targetRankNum + 6;
+  const rankBonus = (rn >= lo && rn <= hi) ? 4.0 : (rn >= lo - 5 && rn <= hi + 3 ? 2.0 : 0.0);
+
+  return {
+    score: Math.round((geo + localBonus + rankBonus) * 100) / 100,
+    nearLast,
+  };
+}
+
+export function matchPosition(pos, problems, index, bookBySlug, options = {}) {
+  const { board, toPlay, lastMove = null, moveNum = 0 } = pos || {};
+  if (!board || (toPlay !== 1 && toPlay !== 2)) return [];
+
+  const is2D = Array.isArray(board) && board.length === N && Array.isArray(board[0]) && board[0].length === N;
+  const isFlat = !is2D && board.length === N * N;
+  if (!is2D && !isFlat) return [];
+
+  const targetRankNum = options.targetRankNum ?? -8;
+  const minScore = options.minScore ?? 88.0;
+  const maxResults = options.maxResults ?? 3;
+  const nearLastOnly = Boolean(options.nearLastOnly);
+
+  const bMask = new Uint32Array(WORDS);
+  const wMask = new Uint32Array(WORDS);
+  const tmpBoard = new GoRules(N);
+  const gameB = [];
+  const gameW = [];
+  let bCount = 0;
+  let wCount = 0;
+
+  for (let y = 0; y < N; y++) {
+    const row = is2D ? board[y] : null;
+    for (let x = 0; x < N; x++) {
+      const v = is2D ? row[x] : board[y * N + x];
+      if (v === 1) {
+        setBit(bMask, x, y);
+        tmpBoard.set(x, y, 1);
+        gameB.push(xyToPt(x, y));
+        bCount++;
+      } else if (v === 2) {
+        setBit(wMask, x, y);
+        tmpBoard.set(x, y, 2);
+        gameW.push(xyToPt(x, y));
+        wCount++;
+      }
+    }
+  }
+
+  if (bCount < 2 || wCount < 2 || bCount + wCount < 5) return [];
+
+  const boardMe = toPlay === 1 ? bMask : wMask;
+  const boardOpp = toPlay === 1 ? wMask : bMask;
+  const boardAny = new Uint32Array(WORDS);
+  orInto(boardMe, boardOpp, boardAny);
+
+  const bestByProb = new Map();
+
+  // 1) Corner matches across all quadrants
+  const seenCorner = new Set();
+  for (let q = 0; q < 4; q++) {
+    const list = index.cornerByQuad[q];
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (boardAny[e.solWord] & e.solBit) continue;
+
+      if (intersects(boardMe, e.coreOppMask) || intersects(boardOpp, e.coreMeMask)) continue;
+      const coreHits = andPopcnt(boardMe, e.coreMeMask) + andPopcnt(boardOpp, e.coreOppMask);
+      if (coreHits * 4 < e.coreTotal * 3) continue;
+
+      const hitMe = andPopcnt(boardMe, e.meMask);
+      if (hitMe < 2) continue;
+      const hitOpp = andPopcnt(boardOpp, e.oppMask);
+      if (hitOpp < 2) continue;
+      const totalMatched = hitMe + hitOpp;
+      if (totalMatched < 5) continue;
+      const totalStones = e.nMe + e.nOpp;
+      const recall = totalMatched / totalStones;
+      if (recall < 0.65) continue;
+
+      const conflictAll = andConflictPopcnt(boardMe, e.oppMask, boardOpp, e.meMask);
+      if (conflictAll > 1) continue;
+
+      const extraAdj = andPopcnt(boardAny, e.adjEmptyMask);
+      if (extraAdj > 1) continue;
+      const extraTight = andPopcnt(boardAny, e.tightEmptyMask);
+      if (extraTight > 2) continue;
+
+      const stonesInBbox = andPopcnt(boardAny, e.bboxMask);
+      const bboxPrec = totalMatched / Math.max(1, stonesInBbox);
+      if (bboxPrec < 0.50) continue;
+
+      const candKey = e.pIdx * 8 + e.sym;
+      if (seenCorner.has(candKey)) continue;
+      seenCorner.add(candKey);
+
+      if (!tmpBoard.isLegal(e.tsx, e.tsy, toPlay)) continue;
+
+      const mObj = {
+        pIdx: e.pIdx,
+        sym: e.sym,
+        dx: 0,
+        dy: 0,
+        geom: 'corner',
+        sol0: [e.tsx, e.tsy],
+        totalMatched,
+        totalStones,
+        recall,
+        coreRecall: coreHits / e.coreTotal,
+        bboxPrec,
+        conflictAll,
+        extraTight,
+        extraAdj,
+        bbox: e.bbox,
+      };
+      const scored = scoreLiveMatch(mObj, problems[e.pIdx], lastMove, targetRankNum);
+      if (!scored || scored.score < minScore) continue;
+      if (nearLastOnly && !scored.nearLast) continue;
+
+      const prevBest = bestByProb.get(e.pIdx);
+      if (!prevBest || scored.score > prevBest.score) {
+        mObj.score = scored.score;
+        mObj.nearLast = scored.nearLast;
+        bestByProb.set(e.pIdx, mObj);
+      }
+    }
+  }
+
+  // 2) Side & center anchor matches
+  const allMe = [];
+  const allOpp = [];
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      if (hasBit(boardMe, x, y)) allMe.push([x, y]);
+      else if (hasBit(boardOpp, x, y)) allOpp.push([x, y]);
+    }
+  }
+
+  const checkedSlide = new Set();
+  for (let mi = 0; mi < allMe.length; mi++) {
+    const [mx, my] = allMe[mi];
+    for (let oi = 0; oi < allOpp.length; oi++) {
+      const [ox, oy] = allOpp[oi];
+      if (Math.abs(mx - ox) + Math.abs(my - oy) > 3) continue;
+      const entries = index.slideAnchorIndex.get((ox - mx) * 16 + (oy - my));
+      if (!entries) continue;
+      for (let i = 0; i < entries.length; i++) {
+        const { tmx, tmy, tmpl } = entries[i];
+        const dx = mx - tmx;
+        const dy = my - tmy;
+        const skey = `${tmpl.pIdx}:${tmpl.sym}:${dx}:${dy}`;
+        if (checkedSlide.has(skey)) continue;
+        checkedSlide.add(skey);
+        const sx = tmpl.tSol0[0] + dx;
+        const sy = tmpl.tSol0[1] + dy;
+        if (sx < 0 || sx >= N || sy < 0 || sy >= N) continue;
+        const res = evalShiftedTemplate(boardMe, boardOpp, boardAny, dx, dy, tmpl);
+        if (!res) continue;
+        if (!tmpBoard.isLegal(sx, sy, toPlay)) continue;
+        const scored = scoreLiveMatch(res, problems[tmpl.pIdx], lastMove, targetRankNum);
+        if (!scored || scored.score < minScore) continue;
+        if (nearLastOnly && !scored.nearLast) continue;
+
+        const prevBest = bestByProb.get(tmpl.pIdx);
+        if (!prevBest || scored.score > prevBest.score) {
+          res.score = scored.score;
+          res.nearLast = scored.nearLast;
+          bestByProb.set(tmpl.pIdx, res);
+        }
+      }
+    }
+  }
+
+  if (bestByProb.size === 0) return [];
+
+  const ranked = [...bestByProb.values()].sort((a, b) => b.score - a.score);
+  const picked = [];
+  const usedAreas = new Set();
+  const playerColor = toPlay === 1 ? 'B' : 'W';
+
+  for (const item of ranked) {
+    const areaKey = `${Math.floor(item.sol0[0] / 5)}:${Math.floor(item.sol0[1] / 5)}`;
+    if (usedAreas.has(areaKey)) continue;
+    usedAreas.add(areaKey);
+
+    const p = problems[item.pIdx];
+    const book = bookBySlug[p.book] || {};
+
+    picked.push({
+      match_uid: `live_${moveNum}_${p.id}`,
+      outcome_tag: 'LIVE_POSITION',
+      player_color: playerColor,
+      to_play: playerColor,
+      move_num: moveNum,
+      near_last: item.nearLast,
+      region: describeRegion(item.bbox, item.geom),
+      sol0_human: xyToHuman(item.sol0[0], item.sol0[1]),
+      sol0_pt: xyToPt(item.sol0[0], item.sol0[1]),
+      problem_id: p.id,
+      problem_url: `https://www.101weiqi.com/q/${p.id}/`,
+      book: p.book,
+      book_title: book.title || p.book,
+      tier: book.tier || '',
+      level: p.level,
+      rank_num: p.rank_num,
+      qtype: p.qtype,
+      geom: item.geom,
+      sym: item.sym,
+      dx: item.dx,
+      dy: item.dy,
+      color_swapped: Boolean((p.blackfirst && playerColor === 'W') || (!p.blackfirst && playerColor === 'B')),
+      score: item.score,
+      matched_stones: item.totalMatched,
+      problem_stones: item.totalStones,
+      recall: Math.round(item.recall * 1000) / 1000,
+      core_recall: Math.round(item.coreRecall * 1000) / 1000,
+      bbox: item.bbox,
+      game_B: gameB,
+      game_W: gameW,
+    });
+
+    if (picked.length >= maxResults) break;
+  }
+  return picked;
+}

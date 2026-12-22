@@ -1,10 +1,13 @@
-// Sente Tsumego Studio controller — OGS Game Matches, 5,635-problem 101weiqi Library, and Insights & Books
+// GoTogether Tsumego Studio controller — OGS Game Matches, 5,635-problem 101weiqi Library, and Insights & Books
 import { TsumegoSession } from './tsumego-engine.js';
 import { TsumegoBoard } from './tsumego-board.js';
+import { isSoundEnabled, setSoundEnabled } from './sound.js';
 
-const PROGRESS_KEY = 'sente-tsumego-progress-v1';
-const LAST_USER_KEY = 'sente-tsumego-last-user';
-const IDB_NAME = 'sente-tsumego-db';
+const PROGRESS_KEY = 'gotogether-tsumego-progress-v1';
+const LEGACY_PROGRESS_KEY = 'sente-tsumego-progress-v1';
+const LAST_USER_KEY = 'gotogether-tsumego-last-user';
+const LEGACY_LAST_USER_KEY = 'sente-tsumego-last-user';
+const IDB_NAME = 'gotogether-tsumego-db';
 const IDB_STORE = 'scans';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,7 +53,8 @@ async function loadScanCache(key) {
 
 function loadProgress() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(PROGRESS_KEY) || '{}');
+    const raw = localStorage.getItem(PROGRESS_KEY) ?? localStorage.getItem(LEGACY_PROGRESS_KEY);
+    const parsed = JSON.parse(raw || '{}');
     if (parsed && typeof parsed === 'object') return parsed;
   } catch { /* ignore */ }
   return {};
@@ -65,6 +69,7 @@ function outcomeBadge(tag) {
   if (tag === 'MISSED_LOCAL') return '<span class="tsu-badge tsu-badge-missed">Missed Local</span>';
   if (tag === 'TENUKI_MISSED') return '<span class="tsu-badge tsu-badge-tenuki">Tenuki</span>';
   if (tag === 'PLAYED_CORRECT') return '<span class="tsu-badge tsu-badge-ok">Played Correct</span>';
+  if (tag === 'LIVE_POSITION') return '<span class="tsu-badge tsu-badge-live">Mid-Game Match</span>';
   return `<span class="tsu-badge tsu-badge-rank">${escape(tag)}</span>`;
 }
 
@@ -81,10 +86,10 @@ export function createTsumegoController({ mountEl, getSession }) {
     probById: new Map(),
     andataCache: new Map(),
     progress: loadProgress(),
-    soundEnabled: true,
+    soundEnabled: isSoundEnabled(),
 
     // OGS scan state
-    scanUsername: localStorage.getItem(LAST_USER_KEY) || '',
+    scanUsername: localStorage.getItem(LAST_USER_KEY) || localStorage.getItem(LEGACY_LAST_USER_KEY) || '',
     scanLimit: 50,
     scanning: false,
     scanPhase: '',
@@ -121,6 +126,11 @@ export function createTsumegoController({ mountEl, getSession }) {
 
     // Sprint queue
     sprint: null, // { title, items: [{ problemId, matchUid? }], idx, ok, fail }
+
+    // Live mid-game match opened from Play or History view
+    liveMatch: null,
+    onReturnToGame: null,
+    returnLabel: '← Back to game',
 
     // Active interactive session + board
     session: null,
@@ -272,6 +282,8 @@ export function createTsumegoController({ mountEl, getSession }) {
     const prob = state.probById.get(match.problem_id);
     if (!prob) return;
 
+    state.liveMatch = null;
+    state.onReturnToGame = null;
     state.selectedMatchUid = matchUid;
     state.showGameContext = false;
     state.showActualMove = false;
@@ -298,6 +310,8 @@ export function createTsumegoController({ mountEl, getSession }) {
   async function selectLibraryProblem(problemId, preserveRandom = false) {
     const prob = state.probById.get(problemId);
     if (!prob) return;
+    state.liveMatch = null;
+    state.onReturnToGame = null;
     state.selectedProblemId = problemId;
     if (!preserveRandom) {
       state.lRandomized = false;
@@ -648,16 +662,23 @@ export function createTsumegoController({ mountEl, getSession }) {
     const p = s.problem;
     const book = state.bookBySlug[p.book] || {};
     const gc = s.gameContext;
+    const isLive = gc?.outcome_tag === 'LIVE_POSITION';
     const statusClass = s.status === 'ok' ? 'ok' : s.status === 'fail' ? 'fail' : s.status === 'variation' ? 'variation' : s.status === 'showing_solution' ? 'solution' : '';
     const turnColor = s.firstColor === 1 ? 'Black' : 'White';
     const gamesByPid = getMatchesByPid();
     const sameShapeGames = gamesByPid.get(p.id) || [];
 
     stageEl.innerHTML = `
+      ${isLive && state.onReturnToGame ? `
+        <div class="tsu-live-bar">
+          <div><strong>Tsumego radar finding</strong> · Move ${gc.move_num}${gc.region ? ` · ${escape(gc.region)}` : ''}</div>
+          <button type="button" class="button outline" style="min-height:30px;padding:0 10px;font-size:12px" data-tsu="return-to-game">${escape(state.returnLabel || '← Back to game')}</button>
+        </div>
+      ` : ''}
       <div id="tsu-sprint-bar" class="tsu-sprint-bar ${state.sprint ? '' : 'tsu-hidden'}"></div>
       <div class="card tsu-problem-head">
         <div>
-          <h2><span class="stone ${s.firstColor === 1 ? 'black' : 'white'}" style="width:18px;height:18px"></span> ${turnColor} to play · #${p.id}${state.subtab === 'library' && state.lRandomized ? ' (Randomized)' : ''}</h2>
+          <h2><span class="stone ${s.firstColor === 1 ? 'black' : 'white'}" style="width:18px;height:18px"></span> ${turnColor} to play · #${p.id}${state.subtab === 'library' && state.lRandomized && !isLive ? ' (Randomized)' : ''}</h2>
           <div class="tsu-item-meta" style="margin-top:4px">
             ${gc ? outcomeBadge(gc.outcome_tag) : ''}
             <span class="tsu-badge tsu-badge-rank">${escape(p.level)} · ${escape(p.qtype)}</span>
@@ -665,7 +686,7 @@ export function createTsumegoController({ mountEl, getSession }) {
           </div>
         </div>
         <div class="tsu-problem-links">
-          ${gc ? `<a class="tsu-ext-link" href="${escape(gc.game_url)}/${gc.move_num}" target="_blank" rel="noreferrer">OGS Move ${gc.move_num} ↗</a>` : ''}
+          ${gc && gc.game_url ? `<a class="tsu-ext-link" href="${escape(gc.game_url)}/${gc.move_num}" target="_blank" rel="noreferrer">OGS Move ${gc.move_num} ↗</a>` : ''}
           <a class="tsu-ext-link" href="https://www.101weiqi.com/q/${p.id}/" target="_blank" rel="noreferrer">101weiqi #${p.id} ↗</a>
         </div>
       </div>
@@ -687,7 +708,7 @@ export function createTsumegoController({ mountEl, getSession }) {
         <button type="button" class="button outline" data-tsu="solution">Solution (S)</button>
         ${gc ? `
           <button type="button" class="button outline ${state.showGameContext ? 'active-toggle' : ''}" data-tsu="toggle-game">Show Actual Game Board (G)</button>
-          <button type="button" class="button outline ${state.showActualMove ? 'active-toggle' : ''}" data-tsu="toggle-actual">Mark My Game Move (M)</button>
+          ${isLive ? '' : `<button type="button" class="button outline ${state.showActualMove ? 'active-toggle' : ''}" data-tsu="toggle-actual">Mark My Game Move (M)</button>`}
         ` : `
           <button type="button" class="button outline ${state.lRandomized ? 'active-toggle' : ''}" data-tsu="randomize">Randomize (F)</button>
           <button type="button" class="button outline ${state.lFullBoard ? 'active-toggle' : ''}" data-tsu="toggle-full">Full 19×19</button>
@@ -698,7 +719,16 @@ export function createTsumegoController({ mountEl, getSession }) {
         </span>
       </div>
 
-      ${gc ? `
+      ${gc ? (isLive ? `
+        <div class="card tsu-context-card">
+          <div class="tsu-context-grid">
+            <div class="tsu-kv"><small>Game Context</small><strong>${escape(gc.game_name || 'Current game')}</strong></div>
+            <div class="tsu-kv"><small>Position</small><strong>Move ${gc.move_num}${gc.region ? ` · ${escape(gc.region)}` : ''}</strong></div>
+            <div class="tsu-kv"><small>Shape Match</small><strong>${gc.matched_stones}/${gc.problem_stones} stones (${Math.round((gc.recall || 0) * 100)}%)</strong></div>
+            <div class="tsu-kv"><small>${s.status === 'playing' ? 'Vital Point' : 'Tsumego Key'}</small><strong>${s.status === 'playing' ? 'Hidden until solved' : escape(gc.sol0_human)}</strong></div>
+          </div>
+        </div>
+      ` : `
         <div class="card tsu-context-card">
           <div class="tsu-context-grid">
             <div class="tsu-kv"><small>OGS Game</small><strong>${escape(gc.game_name)}</strong></div>
@@ -714,7 +744,7 @@ export function createTsumegoController({ mountEl, getSession }) {
               </div>
             </div>` : ''}
         </div>
-      ` : (sameShapeGames.length ? `
+      `) : (sameShapeGames.length ? `
         <div class="card tsu-context-card">
           <div style="font-size:11.5px;font-weight:750;color:var(--accent)">Appeared in ${sameShapeGames.length} of your scanned OGS games:</div>
           <div class="tsu-recur-chips">
@@ -1029,7 +1059,7 @@ export function createTsumegoController({ mountEl, getSession }) {
       case 'start-scan': startOgsScan(); break;
       case 'cancel-scan': cancelOgsScan(); break;
       case 'sound':
-        state.soundEnabled = !state.soundEnabled;
+        state.soundEnabled = setSoundEnabled(!state.soundEnabled);
         if (state.session) state.session.soundEnabled = state.soundEnabled;
         btn.textContent = state.soundEnabled ? 'Sound on' : 'Muted';
         break;
@@ -1078,6 +1108,13 @@ export function createTsumegoController({ mountEl, getSession }) {
         state.sprint = null;
         renderSprintBar();
         break;
+      case 'return-to-game': {
+        const back = state.onReturnToGame;
+        state.liveMatch = null;
+        state.onReturnToGame = null;
+        if (back) back();
+        break;
+      }
       case 'lib-prev':
         if (state.lPage > 1) { state.lPage--; renderLibraryList(); }
         break;
@@ -1131,11 +1168,11 @@ export function createTsumegoController({ mountEl, getSession }) {
       state.session.showGameContext = state.showGameContext;
       state.session.reset();
       renderStage();
-    } else if (k === 'm' && state.session.gameContext) {
+    } else if (k === 'm' && state.session.gameContext && state.session.gameContext.outcome_tag !== 'LIVE_POSITION') {
       state.showActualMove = !state.showActualMove;
       state.session.showActualMove = state.showActualMove;
       renderStage();
-    } else if (k === 'f' && state.subtab === 'library' && state.selectedProblemId) {
+    } else if (k === 'f' && state.subtab === 'library' && state.selectedProblemId && !state.liveMatch) {
       state.lRandomized = true;
       state.lSym = Math.floor(Math.random() * 8);
       state.lSwap = Math.random() < 0.5;
@@ -1148,13 +1185,60 @@ export function createTsumegoController({ mountEl, getSession }) {
     async activate() {
       state.mounted = true;
       state.active = true;
+      state.soundEnabled = isSoundEnabled();
+      if (state.session) state.session.soundEnabled = state.soundEnabled;
       mountEl.classList.remove('tsu-hidden');
       await ensureLibraryLoaded();
+      const soundBtn = mountEl.querySelector('[data-tsu="sound"]');
+      if (soundBtn) soundBtn.textContent = state.soundEnabled ? 'Sound on' : 'Muted';
       if (state.board) setTimeout(() => state.board.draw(), 20);
     },
     deactivate() {
       state.active = false;
       mountEl.classList.add('tsu-hidden');
+    },
+    async openLiveMatch(match, { onReturnToGame, returnLabel } = {}) {
+      if (!match) return;
+      state.mounted = true;
+      state.active = true;
+      state.soundEnabled = isSoundEnabled();
+      state.subtab = 'library';
+      state.sprint = null;
+      mountEl.classList.remove('tsu-hidden');
+      await ensureLibraryLoaded();
+      const prob = state.probById.get(match.problem_id);
+      if (!prob) return;
+      state.liveMatch = match;
+      state.onReturnToGame = onReturnToGame || null;
+      state.returnLabel = returnLabel || '← Back to game';
+      state.selectedProblemId = prob.id;
+      state.showGameContext = false;
+      state.showActualMove = false;
+      const andata = await loadAndata(prob.book, prob.id);
+      if (state.liveMatch !== match) return;
+      state.session = new TsumegoSession(prob, {
+        andata,
+        sym: match.sym,
+        dx: match.dx,
+        dy: match.dy,
+        colorSwapped: match.color_swapped,
+        gameContext: match,
+        showGameContext: false,
+        showActualMove: false,
+        soundEnabled: state.soundEnabled,
+        onFinish: recordResult,
+      });
+      renderAll();
+      if (state.board) setTimeout(() => state.board.draw(), 20);
+    },
+    getProgress() {
+      return state.progress;
+    },
+    async openOgsScanner() {
+      state.subtab = 'games';
+      state.sprint = null;
+      await this.activate();
+      renderAll();
     },
     syncSessionUser(username) {
       if (username && !state.scanUsername) {

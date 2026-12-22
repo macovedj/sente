@@ -1,18 +1,32 @@
-// Web Worker for scanning a user's recent OGS 19x19 games against the 5,635-problem 101weiqi library
-import { buildProblemIndex, matchGame, attachRecurringCounts } from './tsumego-matcher.js';
+// Web Worker for scanning a user's recent OGS 19x19 games and matching live 19x19 positions against the 5,635-problem 101weiqi library
+import { GoRules } from './tsumego-engine.js';
+import { buildProblemIndex, matchGame, matchPosition, attachRecurringCounts } from './tsumego-matcher.js';
 
 let cachedLib = null;
 let cachedIndex = null;
 let cachedBooks = null;
+let libPromise = null;
 
-async function ensureLibrary() {
+async function ensureLibrary(announceScanProgress = true) {
   if (cachedLib && cachedIndex) return;
-  self.postMessage({ type: 'progress', phase: 'Indexing 5,635 tsumego patterns…', current: 0, total: 1, matchesSoFar: 0 });
-  const res = await fetch('/data/tsumego/index.json');
-  if (!res.ok) throw new Error('Could not load tsumego library index.');
-  cachedLib = await res.json();
-  cachedBooks = Object.fromEntries(cachedLib.books.map(b => [b.slug, b]));
-  cachedIndex = buildProblemIndex(cachedLib.problems);
+  if (!libPromise) {
+    if (announceScanProgress) {
+      self.postMessage({ type: 'progress', phase: 'Indexing 5,635 tsumego patterns…', current: 0, total: 1, matchesSoFar: 0 });
+    }
+    libPromise = (async () => {
+      const res = await fetch('/data/tsumego/index.json');
+      if (!res.ok) throw new Error('Could not load tsumego library index.');
+      cachedLib = await res.json();
+      cachedBooks = Object.fromEntries(cachedLib.books.map(b => [b.slug, b]));
+      cachedIndex = buildProblemIndex(cachedLib.problems);
+    })();
+  }
+  try {
+    await libPromise;
+  } catch (err) {
+    libPromise = null;
+    throw err;
+  }
 }
 
 function ogsRankingToRankNum(ranking) {
@@ -37,10 +51,83 @@ async function fetchSgfWithRetry(gameId) {
 
 self.addEventListener('message', async (e) => {
   const msg = e.data;
+  if (msg?.type === 'match-position') {
+    const requestId = msg.requestId;
+    try {
+      const cold = !cachedIndex;
+      if (cold) self.postMessage({ type: 'position-loading', requestId });
+      await ensureLibrary(false);
+      const targetRankNum = typeof msg.ranking === 'number'
+        ? ogsRankingToRankNum(msg.ranking)
+        : (typeof msg.targetRankNum === 'number' ? msg.targetRankNum : -8);
+      const matches = matchPosition(
+        {
+          board: msg.board,
+          toPlay: msg.toPlay,
+          lastMove: msg.lastMove,
+          moveNum: msg.moveNum,
+        },
+        cachedLib.problems,
+        cachedIndex,
+        cachedBooks,
+        { targetRankNum, maxResults: msg.maxResults ?? 3 },
+      );
+      self.postMessage({ type: 'position-matches', requestId, matches });
+    } catch (err) {
+      self.postMessage({ type: 'position-error', requestId, message: err?.message || 'Could not match position.' });
+    }
+    return;
+  }
+
+  if (msg?.type === 'scan-moves') {
+    const requestId = msg.requestId;
+    const gameId = msg.gameId;
+    try {
+      const cold = !cachedIndex;
+      if (cold) self.postMessage({ type: 'scan-moves-loading', requestId, gameId });
+      await ensureLibrary(false);
+      const moves = Array.isArray(msg.moves) ? msg.moves : [];
+      const targetRankNum = typeof msg.ranking === 'number'
+        ? ogsRankingToRankNum(msg.ranking)
+        : (typeof msg.targetRankNum === 'number' ? msg.targetRankNum : -8);
+      const board = new GoRules(19);
+      const found = [];
+      let turn = 1;
+      for (let i = 0; i < moves.length; i++) {
+        const mv = moves[i];
+        const mx = Array.isArray(mv) ? Number(mv[0]) : -1;
+        const my = Array.isArray(mv) ? Number(mv[1]) : -1;
+        if (mx >= 0 && my >= 0 && mx < 19 && my < 19) {
+          board.play(mx, my, turn);
+        }
+        turn = 3 - turn;
+        if (i + 1 >= 5) {
+          const matches = matchPosition(
+            {
+              board: board.grid,
+              toPlay: turn,
+              lastMove: mx >= 0 ? [mx, my] : null,
+              moveNum: i + 1,
+            },
+            cachedLib.problems,
+            cachedIndex,
+            cachedBooks,
+            { targetRankNum, maxResults: 3, nearLastOnly: i + 1 > 6 },
+          );
+          if (matches.length) found.push(...matches);
+        }
+      }
+      self.postMessage({ type: 'scan-moves-done', requestId, gameId, matches: found });
+    } catch (err) {
+      self.postMessage({ type: 'scan-moves-error', requestId, gameId, message: err?.message || 'Could not scan game.' });
+    }
+    return;
+  }
+
   if (msg?.type !== 'scan') return;
 
   try {
-    await ensureLibrary();
+    await ensureLibrary(true);
 
     const username = String(msg.username || '').trim();
     const limit = Math.max(1, Math.min(100, Number(msg.limit) || 50));

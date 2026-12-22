@@ -5,36 +5,68 @@ import { maxChatLength, chatMessage, addChatMessage, makeChatPayload } from './c
 import { ogsRank } from './rank.js';
 import { friendCalls } from './calls.js';
 import { createTsumegoController } from './tsumego-view.js';
+import { playStoneSound, isSoundEnabled, setSoundEnabled, bindAudioUnlock } from './sound.js';
+import { createGameHistory, formatHistoryDate } from './history.js';
+
+bindAudioUnlock();
 
 const paths = {
   board:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/><circle cx="15" cy="9" r="2.3" fill="currentColor" stroke="none"/>',
   puzzle:'<circle cx="9" cy="9" r="3.2" fill="currentColor" stroke="none"/><circle cx="15" cy="15" r="3.2"/><path d="M3 12h4m10 0h4M12 3v4m0 10v4"/>',
+  history:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>', plus:'<path d="M12 5v14M5 12h14"/>', arrow:'<path d="M5 12h14m-6-6 6 6-6 6"/>', external:'<path d="M13 5h6v6m0-6-9 9m7-1v6H5V7h6"/>',
   left:'<path d="m15 18-6-6 6-6"/>', right:'<path d="m9 18 6-6-6-6"/>', first:'<path d="M5 6v12m13 0-6-6 6-6"/>', last:'<path d="M19 6v12M6 18l6-6-6-6"/>', undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12"/>', skip:'<path d="m5 5 10 7-10 7zM19 5v14"/>',
-  layers:'<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>', info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>', close:'<path d="m6 6 12 12M6 18 18 6"/>', flag:'<path d="M5 21V4m0 1c6-4 8 4 14 0v10c-6 4-8-4-14 0"/>'
+  layers:'<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>', info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>', close:'<path d="m6 6 12 12M6 18 18 6"/>', flag:'<path d="M5 21V4m0 1c6-4 8 4 14 0v10c-6 4-8-4-14 0"/>',
+  volume:'<path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>',
+  mute:'<path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="m22 9-6 6m0-6 6 6"/>'
 };
 const icon = name => `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const OGS = 'https://online-go.com';
-const state = {size:19, localMoves:[...opening], review:null, online:null, session:null, notice:'', mode:'play'};
+const LIVE_TSUMEGO_KEY = 'gotogether-live-tsumego';
+const LEGACY_LIVE_TSUMEGO_KEY = 'sente-live-tsumego';
+const LOCAL_GAME_KEY = 'gotogether-local';
+const LEGACY_LOCAL_GAME_KEY = 'sente-local';
+const newLocalGameId = () => `local:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+const gameHistory = createGameHistory();
+const state = {size:19, localMoves:[...opening], localGameId:newLocalGameId(), localStartedAt:Date.now(), review:null, online:null, session:null, notice:'', mode:'play'};
+const historyUi = {filter:'all', selectedId:null, scanningGameId:null, scanStatus:'', lastSyncSig:''};
 const match = {phase:'idle', message:'', userId:null, watcher:null};
+const liveTsumego = {
+  enabled: (() => { try { return (localStorage.getItem(LIVE_TSUMEGO_KEY) ?? localStorage.getItem(LEGACY_LIVE_TSUMEGO_KEY)) !== 'off'; } catch { return true; } })(),
+  worker: null,
+  requestId: 0,
+  scanRequestId: 0,
+  lastKey: '',
+  gameKey: '',
+  loading: false,
+  error: '',
+  matches: [],
+  queued: new Map(),
+  dismissed: new Set(),
+  highlightId: null,
+  lastAnnouncedId: null,
+};
 try {
-  const stored = JSON.parse(localStorage.getItem('sente-local'));
+  const stored = JSON.parse(localStorage.getItem(LOCAL_GAME_KEY) ?? localStorage.getItem(LEGACY_LOCAL_GAME_KEY));
   if ([9,13,19].includes(stored?.size) && Array.isArray(stored.moves)) {
     localPosition(stored.size, stored.moves);
-    state.size = stored.size; state.localMoves = stored.moves;
+    state.size = stored.size;
+    state.localMoves = stored.moves;
+    if (typeof stored.id === 'string' && stored.id) state.localGameId = stored.id;
+    if (Number.isFinite(Number(stored.startedAt))) state.localStartedAt = Number(stored.startedAt);
   }
 } catch { /* use the sample opening */ }
 let local = localPosition(state.size,state.localMoves);
 const app = document.querySelector('#app');
 app.innerHTML = `<header class="top"><div class="top-inner">
-  <a class="brand" href="/" aria-label="Sente home"><span>${icon('board')}</span>Sente<span class="brand-dot">.</span></a>
-  <nav aria-label="Main navigation"><button class="nav-active" data-action="local">${icon('board')} Play</button><button data-action="online">${icon('globe')} Online</button><button data-action="friends">Friends</button><button data-action="tsumego">${icon('puzzle')} Tsumego</button></nav>
+  <a class="brand" href="/" aria-label="GoTogether home"><span>${icon('board')}</span>GoTogether<span class="brand-dot">.</span></a>
+  <nav aria-label="Main navigation"><button class="nav-active" data-action="local">${icon('board')} Play</button><button data-action="online">${icon('globe')} Online</button><button data-action="friends">Friends</button><button data-action="history">${icon('history')} History <span id="nav-history-pill" class="nav-pill" hidden>0</span></button><button data-action="tsumego">${icon('puzzle')} Tsumego</button></nav>
   <button class="button outline connect" data-action="online">${icon('globe')} <span id="account-label">Connect OGS</span></button>
 </div></header>
-<main class="layout"><div id="play-view"><div class="intro"><div><div class="eyebrow"><span></span> THE BADUK ROOM</div><h1>Play Go<span>.</span></h1><p>A quiet place to play the game of stones.</p></div><button class="button primary" data-action="new">${icon('plus')} New game</button></div>
-<div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" aria-label="Game information"><div class="sidebar" id="sidebar"></div><section id="game-chat" class="card" aria-labelledby="game-chat-title" hidden><h3 id="game-chat-title">Game chat</h3><div class="chat-log" role="log" aria-label="Game messages" tabindex="0"></div><p class="chat-empty">No messages yet.</p><form id="send-chat"><label class="sr-only" for="chat-draft">Message to your opponent</label><div class="inline"><input id="chat-draft" name="message" maxlength="${maxChatLength}" placeholder="Write a message…" autocomplete="off" required><button class="button primary" type="submit">Send</button></div></form><p class="chat-status" role="status"></p></section></aside></div></div><div id="tsumego-view" class="tsu-hidden"></div>
-<footer><span>SENTE <b>·</b> GO / BADUK / WEIQI</span><a href="${OGS}" target="_blank" rel="noreferrer">Online Go Server ${icon('external')}</a></footer></main>
+<main class="layout"><div id="play-view"><div class="intro"><div><div class="eyebrow"><span></span> PLAY &amp; STUDY TOGETHER</div><h1>Play Go<span>.</span></h1><p>Play together locally or on OGS, with friends and live tsumego.</p></div><div class="intro-actions"><button id="install-app" class="button outline" data-action="install-app" hidden>Install app</button><button class="button primary" data-action="new">${icon('plus')} New game</button></div></div>
+<div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" aria-label="Game information"><div class="sidebar" id="sidebar"></div><section id="live-tsumego" class="card live-tsumego" aria-labelledby="live-tsumego-title"></section><section id="game-chat" class="card" aria-labelledby="game-chat-title" hidden><h3 id="game-chat-title">Game chat</h3><div class="chat-log" role="log" aria-label="Game messages" tabindex="0"></div><p class="chat-empty">No messages yet.</p><form id="send-chat"><label class="sr-only" for="chat-draft">Message to your opponent</label><div class="inline"><input id="chat-draft" name="message" maxlength="${maxChatLength}" placeholder="Write a message…" autocomplete="off" required><button class="button primary" type="submit">Send</button></div></form><p class="chat-status" role="status"></p></section></aside></div></div><div id="history-view" class="tsu-hidden"></div><div id="tsumego-view" class="tsu-hidden"></div>
+<footer><span>GOTOGETHER <b>·</b> GO / BADUK / WEIQI</span><a href="${OGS}" target="_blank" rel="noreferrer">Online Go Server ${icon('external')}</a></footer></main>
 <section id="friend-call" class="card" aria-labelledby="call-title" hidden><h2 id="call-title">Friend call</h2><p data-call-status role="status"></p><div class="call-videos"><video data-call-remote autoplay playsinline hidden></video><video data-call-local autoplay playsinline muted hidden></video><audio data-call-audio autoplay></audio></div><div class="match-submit"><button class="button primary" data-call-action="accept" hidden>Accept</button><button class="button outline" data-call-action="mute" hidden>Mute</button><button class="button outline" data-call-action="end">Hang up</button></div></section>
 <dialog id="dialog"><div id="dialog-body"></div></dialog><div id="announcement" class="sr-only" role="status"></div>`;
 const calls=friendCalls(document.querySelector('#friend-call'),api,()=>{
@@ -43,33 +75,575 @@ const calls=friendCalls(document.querySelector('#friend-call'),api,()=>{
 });
 const dialog = document.querySelector('#dialog');
 const sidebar = document.querySelector('#sidebar');
+const liveTsumegoPanel = document.querySelector('#live-tsumego');
 const chatPanel = document.querySelector('#game-chat');
 const chatLog = chatPanel.querySelector('.chat-log');
 const chatDraft = chatPanel.querySelector('#chat-draft');
 const chatSend = chatPanel.querySelector('button');
 const board = document.querySelector('#board');
 const label = document.querySelector('#account-label');
+const installBtn = document.querySelector('#install-app');
+let deferredInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  deferredInstallPrompt = event;
+  if (installBtn) installBtn.hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  if (installBtn) installBtn.hidden = true;
+});
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }, { once: true });
+}
 const playView = document.querySelector('#play-view');
+const historyView = document.querySelector('#history-view');
 const tsumegoView = document.querySelector('#tsumego-view');
+const navHistoryPill = document.querySelector('#nav-history-pill');
 const tsumego = createTsumegoController({ mountEl: tsumegoView, getSession: () => state.session });
 function setMode(mode) {
   state.mode = mode;
   document.querySelectorAll('.top nav button').forEach(b => {
-    const active = (mode === 'tsumego' && b.dataset.action === 'tsumego') || (mode === 'play' && !state.online && b.dataset.action === 'local') || (mode === 'play' && state.online && b.dataset.action === 'online');
+    const active =
+      (mode === 'tsumego' && b.dataset.action === 'tsumego') ||
+      (mode === 'history' && b.dataset.action === 'history') ||
+      (mode === 'play' && !state.online && b.dataset.action === 'local') ||
+      (mode === 'play' && state.online && b.dataset.action === 'online');
     b.classList.toggle('nav-active', active);
   });
+  playView.classList.toggle('tsu-hidden', mode !== 'play');
+  historyView.classList.toggle('tsu-hidden', mode !== 'history');
   if (mode === 'tsumego') {
-    playView.classList.add('tsu-hidden');
     tsumego.activate();
   } else {
     tsumego.deactivate();
-    playView.classList.remove('tsu-hidden');
   }
+  if (mode === 'history') renderHistory();
+}
+function openMatchedTsumego(item, { from = 'play' } = {}) {
+  if (!item) return;
+  state.mode = 'tsumego';
+  document.querySelectorAll('.top nav button').forEach(b => {
+    b.classList.toggle('nav-active', b.dataset.action === 'tsumego');
+  });
+  playView.classList.add('tsu-hidden');
+  historyView.classList.add('tsu-hidden');
+  tsumego.openLiveMatch(item, {
+    onReturnToGame: () => setMode(from),
+    returnLabel: from === 'history' ? '← Back to history' : '← Back to game',
+  });
 }
 const active = () => state.online?.engine || local;
 const turnName = color => color === 2 ? 'White' : 'Black';
 const finishedLocal = () => state.localMoves.length >= 2 && state.localMoves.slice(-2).every(([x]) => x < 0);
 const isPlayer = () => Boolean(state.online?.engine && Number(state.session?.user?.id) > 0 && [state.online.engine.players?.black?.id,state.online.engine.players?.white?.id].some(id => Number(id) === Number(state.session.user.id)));
+const isFairPlayPaused = () => Boolean(state.online?.engine && isPlayer() && state.online.engine.phase === 'play');
+const currentGameId = () => state.online ? `ogs:${state.online.id}` : state.localGameId;
+function currentGameSnapshot(engine, moves) {
+  const remote = state.online;
+  if (remote?.engine) {
+    return {
+      id: `ogs:${remote.id}`,
+      source: 'ogs',
+      ogsId: remote.id,
+      url: `${OGS}/game/${remote.id}`,
+      size: engine.width,
+      rules: engine.rules || 'japanese',
+      komi: engine.komi,
+      name: engine.game_name || `OGS game #${remote.id}`,
+      black: engine.players?.black?.username || 'Black',
+      white: engine.players?.white?.username || 'White',
+      moves: moves.map(m => [m.x, m.y]),
+      moveCount: moves.length,
+      status: engine.phase === 'finished' ? 'Finished' : engine.phase === 'stone removal' ? 'Stone removal' : 'In progress',
+    };
+  }
+  if (!remote) {
+    return {
+      id: state.localGameId,
+      source: 'local',
+      ogsId: null,
+      url: '',
+      size: state.size,
+      rules: engine.rules || 'japanese',
+      komi: engine.komi,
+      name: 'Practice game',
+      black: 'Black',
+      white: 'White',
+      moves: state.localMoves,
+      moveCount: state.localMoves.length,
+      status: finishedLocal() ? 'Both players passed' : 'In progress',
+      startedAt: state.localStartedAt,
+    };
+  }
+  return null;
+}
+function updateHistoryBadge() {
+  if (!navHistoryPill) return;
+  const { totalGames, totalFindings } = gameHistory.stats();
+  navHistoryPill.textContent = String(totalFindings || totalGames);
+  navHistoryPill.hidden = totalGames === 0;
+  navHistoryPill.title = totalFindings
+    ? `${totalGames} games · ${totalFindings} tsumego radar findings`
+    : `${totalGames} played ${totalGames === 1 ? 'game' : 'games'}`;
+}
+function syncCurrentGameToHistory(engine, moves) {
+  const snap = currentGameSnapshot(engine, moves);
+  if (!snap) return;
+  const sig = `${snap.id}:${snap.moveCount}:${snap.status}:${snap.name}:${snap.black}:${snap.white}`;
+  if (sig === historyUi.lastSyncSig) return;
+  historyUi.lastSyncSig = sig;
+  gameHistory.upsertGame(snap);
+  updateHistoryBadge();
+  if (state.mode === 'history') renderHistory();
+}
+function isFairPlayHiddenInHistory(game) {
+  return Boolean(
+    game &&
+    game.source === 'ogs' &&
+    state.online?.engine &&
+    Number(state.online.id) === Number(game.ogsId) &&
+    isFairPlayPaused()
+  );
+}
+function visibleLiveMatches() {
+  if (!liveTsumego.enabled || isFairPlayPaused()) return { items: [], fromQueue: false };
+  const live = liveTsumego.matches.filter(m => !liveTsumego.dismissed.has(m.problem_id));
+  if (live.length) return { items: live, fromQueue: false };
+  if (state.online?.engine && state.online.engine.phase !== 'play' && liveTsumego.queued.size) {
+    const queued = [...liveTsumego.queued.values()]
+      .filter(m => !liveTsumego.dismissed.has(m.problem_id))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
+    if (queued.length) return { items: queued, fromQueue: true };
+  }
+  return { items: [], fromQueue: false };
+}
+function ensureLiveTsumegoWorker() {
+  if (liveTsumego.worker || typeof Worker === 'undefined') return liveTsumego.worker;
+  const worker = new Worker('/src/tsumego-worker.js', { type: 'module' });
+  worker.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (!msg) return;
+    if (msg.type === 'scan-moves-loading' && msg.requestId === liveTsumego.scanRequestId) {
+      historyUi.scanStatus = 'Indexing 5,635 tsumego patterns…';
+      if (state.mode === 'history') renderHistory();
+      return;
+    }
+    if (msg.type === 'scan-moves-done' && msg.requestId === liveTsumego.scanRequestId) {
+      const target = gameHistory.get(msg.gameId);
+      const enriched = (msg.matches || []).map(m => ({
+        ...m,
+        game_name: target?.name || 'Practice game',
+        game_url: target?.url || '',
+      }));
+      if (target && enriched.length) {
+        gameHistory.recordFindings(target.id, target, enriched);
+        updateHistoryBadge();
+      }
+      const after = gameHistory.get(msg.gameId);
+      const count = after?.findings?.length || 0;
+      historyUi.scanningGameId = null;
+      historyUi.scanStatus = count
+        ? `Scan complete — ${count} radar ${count === 1 ? 'finding' : 'findings'} recorded.`
+        : 'Scan complete — no textbook tsumego patterns matched in this game.';
+      if (state.mode === 'history') renderHistory();
+      return;
+    }
+    if (msg.type === 'scan-moves-error' && msg.requestId === liveTsumego.scanRequestId) {
+      historyUi.scanningGameId = null;
+      historyUi.scanStatus = msg.message || 'Could not scan this game.';
+      if (state.mode === 'history') renderHistory();
+      return;
+    }
+    if (msg.requestId !== liveTsumego.requestId) return;
+    if (msg.type === 'position-loading') {
+      liveTsumego.loading = true;
+      liveTsumego.error = '';
+      renderLiveTsumego();
+    } else if (msg.type === 'position-matches') {
+      liveTsumego.loading = false;
+      liveTsumego.error = '';
+      const remote = state.online;
+      const engine = active();
+      const gameName = remote ? (engine.game_name || `OGS game #${remote.id}`) : 'Practice game';
+      const gameUrl = remote ? `${OGS}/game/${remote.id}` : '';
+      const enriched = (msg.matches || []).map(m => ({ ...m, game_name: gameName, game_url: gameUrl }));
+      if (enriched.length) {
+        const snap = currentGameSnapshot(engine, history(engine));
+        if (snap) {
+          gameHistory.recordFindings(snap.id, snap, enriched);
+          updateHistoryBadge();
+          if (state.mode === 'history') renderHistory();
+        }
+      }
+      if (isFairPlayPaused()) {
+        liveTsumego.matches = [];
+        for (const m of enriched) {
+          const prev = liveTsumego.queued.get(m.problem_id);
+          if (!prev || m.score > prev.score) liveTsumego.queued.set(m.problem_id, m);
+        }
+      } else {
+        const hadHighlight = liveTsumego.highlightId !== null;
+        liveTsumego.matches = enriched;
+        if (hadHighlight && !enriched.some(m => m.problem_id === liveTsumego.highlightId)) {
+          liveTsumego.highlightId = null;
+          render();
+          return;
+        }
+        const top = enriched.find(m => !liveTsumego.dismissed.has(m.problem_id));
+        if (top && top.problem_id !== liveTsumego.lastAnnouncedId) {
+          liveTsumego.lastAnnouncedId = top.problem_id;
+          document.querySelector('#announcement').textContent = `Relevant tsumego detected: ${top.level} ${top.qtype} in the ${top.region.toLowerCase()}.`;
+        }
+      }
+      renderLiveTsumego();
+    } else if (msg.type === 'position-error') {
+      liveTsumego.loading = false;
+      liveTsumego.error = msg.message || 'Could not check tsumego patterns.';
+      renderLiveTsumego();
+    }
+  });
+  worker.addEventListener('error', () => {
+    liveTsumego.loading = false;
+    liveTsumego.error = 'Tsumego radar could not start in this browser.';
+    if (historyUi.scanningGameId) {
+      historyUi.scanningGameId = null;
+      historyUi.scanStatus = 'Tsumego radar could not start in this browser.';
+      if (state.mode === 'history') renderHistory();
+    }
+    renderLiveTsumego();
+  });
+  liveTsumego.worker = worker;
+  return worker;
+}
+function scheduleLiveTsumego(engine, moves, loc) {
+  const remote = state.online;
+  const live = remote?.engine || !remote;
+  const gameKey = currentGameId();
+  if (liveTsumego.gameKey !== gameKey) {
+    liveTsumego.gameKey = gameKey;
+    liveTsumego.lastKey = '';
+    liveTsumego.matches = [];
+    liveTsumego.queued.clear();
+    const saved = gameHistory.get(gameKey);
+    if (saved?.findings?.length) {
+      for (const f of saved.findings) liveTsumego.queued.set(f.problem_id, f);
+    }
+    liveTsumego.dismissed.clear();
+    liveTsumego.highlightId = null;
+    liveTsumego.lastAnnouncedId = null;
+    liveTsumego.error = '';
+  }
+  if (!liveTsumego.enabled || !live || engine.width !== 19 || engine.height !== 19) {
+    liveTsumego.matches = [];
+    liveTsumego.highlightId = null;
+    liveTsumego.loading = false;
+    liveTsumego.lastKey = '';
+    renderLiveTsumego();
+    return;
+  }
+  const flat = new Int8Array(361);
+  let stones = 0;
+  let sig = '';
+  for (let y = 0; y < 19; y++) {
+    const row = engine.board[y];
+    for (let x = 0; x < 19; x++) {
+      const v = row[x] || 0;
+      flat[y * 19 + x] = v;
+      if (v) stones++;
+      sig += v;
+    }
+  }
+  const paused = isFairPlayPaused();
+  const posKey = `${gameKey}:${loc}:${engine.player}:${paused ? 'p' : 'l'}:${sig}`;
+  if (posKey === liveTsumego.lastKey) {
+    renderLiveTsumego();
+    return;
+  }
+  liveTsumego.lastKey = posKey;
+  if (stones < 5) {
+    liveTsumego.matches = [];
+    liveTsumego.highlightId = null;
+    liveTsumego.loading = false;
+    renderLiveTsumego();
+    return;
+  }
+  const worker = ensureLiveTsumegoWorker();
+  if (!worker) {
+    renderLiveTsumego();
+    return;
+  }
+  const current = moves[loc - 1];
+  const lastMove = current && current.x >= 0 ? [current.x, current.y] : null;
+  const reqId = ++liveTsumego.requestId;
+  const ranking = typeof state.session?.user?.ranking === 'number' ? state.session.user.ranking : undefined;
+  worker.postMessage({
+    type: 'match-position',
+    requestId: reqId,
+    board: flat,
+    toPlay: engine.player,
+    lastMove,
+    moveNum: loc,
+    ranking,
+    maxResults: 3,
+  });
+  renderLiveTsumego();
+}
+function renderLiveTsumego() {
+  const engine = active();
+  const remote = state.online;
+  const is19 = engine.width === 19 && engine.height === 19;
+  const paused = isFairPlayPaused();
+  const { items, fromQueue } = visibleLiveMatches();
+  const header = `<div class="card-header"><h3 id="live-tsumego-title">${icon('puzzle')} Tsumego radar</h3><button type="button" class="live-toggle${liveTsumego.enabled ? ' active' : ''}" data-action="toggle-live-tsumego" aria-pressed="${liveTsumego.enabled ? 'true' : 'false'}">${liveTsumego.enabled ? 'On' : 'Off'}</button></div>`;
+  let body = '';
+  if (!liveTsumego.enabled) {
+    body = '<p class="live-tsumego-note">Alerts off. Turn on to surface relevant 19×19 tsumego while you play.</p>';
+  } else if (!is19) {
+    body = '<p class="live-tsumego-note">Live tsumego matching is available on 19×19 boards.</p>';
+  } else if (paused) {
+    const q = liveTsumego.queued.size;
+    body = `<p class="live-tsumego-note">Fair-play mode: live alerts pause during active OGS play.${q ? ` <strong>${q}</strong> relevant tsumego saved for post-game review.` : ''}</p>`;
+  } else if (liveTsumego.loading) {
+    body = '<p class="live-tsumego-note">Indexing 5,635 tsumego patterns…</p>';
+  } else if (liveTsumego.error) {
+    body = `<p class="live-tsumego-note">${escape(liveTsumego.error)}</p>`;
+  } else if (items.length) {
+    body = `<div class="live-tsumego-list">${items.map(m => {
+      const highlighted = !fromQueue && liveTsumego.highlightId === m.problem_id;
+      const contextPill = fromQueue
+        ? `<span class="live-pill">Move ${m.move_num}</span>`
+        : m.near_last
+          ? '<span class="live-pill hot">Near last move</span>'
+          : '<span class="live-pill">On board</span>';
+      return `<article class="live-tsumego-item">
+        <div class="live-tsumego-top">
+          <div class="live-pills">${contextPill}<span class="live-pill rank">${escape(m.level)} · ${escape(m.qtype)}</span></div>
+          <button type="button" class="icon-link live-dismiss" data-live-dismiss="${m.problem_id}" aria-label="Dismiss tsumego #${m.problem_id}" title="Dismiss">${icon('close')}</button>
+        </div>
+        <div class="live-tsumego-title"><span class="stone ${m.to_play === 'W' ? 'white' : 'black'}"></span><strong>${m.to_play === 'W' ? 'White' : 'Black'} to play · ${escape(m.region)}</strong></div>
+        <div class="live-tsumego-meta">${escape(m.book_title)} · #${m.problem_id} · ${m.matched_stones}/${m.problem_stones} stones</div>
+        <div class="live-tsumego-actions">
+          ${fromQueue ? '' : `<button type="button" class="button outline${highlighted ? ' active-toggle' : ''}" data-live-highlight="${m.problem_id}">${highlighted ? 'Hide area' : 'Highlight area'}</button>`}
+          <button type="button" class="button primary" data-live-practice="${m.problem_id}">Practice</button>
+        </div>
+      </article>`;
+    }).join('')}</div>`;
+  } else {
+    body = `<p class="live-tsumego-note">${remote && !remote.ready ? 'Waiting for board position…' : 'Watching the board — you’ll be alerted when a textbook tsumego appears.'}</p>`;
+  }
+  const savedCount = gameHistory.get(currentGameId())?.findings?.length || 0;
+  const footer = !paused && savedCount
+    ? `<button type="button" class="live-history-link" data-action="history" data-history-focus="${escape(currentGameId())}">${savedCount} radar ${savedCount === 1 ? 'finding' : 'findings'} in this game →</button>`
+    : '';
+  liveTsumegoPanel.innerHTML = `${header}${body}${footer}`;
+  liveTsumegoPanel.classList.toggle('has-match', items.length > 0);
+}
+function scanHistoricalGame(gameId) {
+  const game = gameHistory.get(gameId);
+  if (!game || game.size !== 19 || !game.moves?.length) return;
+  const worker = ensureLiveTsumegoWorker();
+  if (!worker) {
+    historyUi.scanStatus = 'Tsumego radar worker is unavailable in this browser.';
+    renderHistory();
+    return;
+  }
+  historyUi.scanningGameId = gameId;
+  historyUi.scanStatus = `Scanning ${game.moves.length} moves…`;
+  renderHistory();
+  const reqId = ++liveTsumego.scanRequestId;
+  const ranking = typeof state.session?.user?.ranking === 'number' ? state.session.user.ranking : undefined;
+  worker.postMessage({
+    type: 'scan-moves',
+    requestId: reqId,
+    gameId,
+    moves: game.moves,
+    ranking,
+  });
+}
+function openHistoricalGame(gameId, { moveNum = null, highlightProblemId = null } = {}) {
+  const game = gameHistory.get(gameId);
+  if (!game) return;
+  if (game.source === 'ogs' && game.ogsId) {
+    openGame(game.ogsId, { moveNum, highlightProblemId });
+    return;
+  }
+  leaveOnline();
+  state.size = [9, 13, 19].includes(game.size) ? game.size : 19;
+  state.localMoves = Array.isArray(game.moves) ? game.moves.map(m => [m[0], m[1]]) : [];
+  state.localGameId = game.id;
+  state.localStartedAt = game.startedAt || Date.now();
+  local = localPosition(state.size, state.localMoves);
+  state.review = moveNum !== null
+    ? (moveNum >= state.localMoves.length ? null : Math.max(0, moveNum))
+    : null;
+  save();
+  if (highlightProblemId) {
+    const finding = (game.findings || []).find(f => f.problem_id === highlightProblemId);
+    liveTsumego.gameKey = game.id;
+    liveTsumego.dismissed.delete(highlightProblemId);
+    if (finding) liveTsumego.matches = [finding];
+    liveTsumego.highlightId = highlightProblemId;
+  }
+  setMode('play');
+  render();
+}
+function renderHistory() {
+  const allGames = gameHistory.list();
+  const stats = gameHistory.stats();
+  const filtered = allGames.filter(g => {
+    if (historyUi.filter === 'findings') return (g.findings?.length || 0) > 0;
+    if (historyUi.filter === 'local') return g.source === 'local';
+    if (historyUi.filter === 'ogs') return g.source === 'ogs';
+    return true;
+  });
+  if (!filtered.some(g => g.id === historyUi.selectedId)) {
+    historyUi.selectedId = filtered[0]?.id || null;
+  }
+  const selected = filtered.find(g => g.id === historyUi.selectedId) || null;
+  const progress = tsumego.getProgress();
+  const hiddenForFairPlay = isFairPlayHiddenInHistory(selected);
+  const findings = selected ? [...(selected.findings || [])].sort((a, b) => a.move_num - b.move_num || b.score - a.score) : [];
+  const scanningThis = selected && historyUi.scanningGameId === selected.id;
+  const canScan = selected && selected.size === 19 && (selected.moves?.length || 0) >= 5 && !hiddenForFairPlay;
+
+  historyView.innerHTML = `
+    <div class="tsu-header">
+      <div>
+        <div class="eyebrow"><span></span> GAME ARCHIVE · TSUMEGO RADAR</div>
+        <h1 style="font-family:'Space Grotesk Variable',sans-serif;line-height:1;font-size:clamp(38px,5vw,60px);letter-spacing:-.075em;margin:10px 0 8px">Game History<span style="color:#5e8d79">.</span></h1>
+        <p style="font-size:14px;color:var(--muted);margin:0">Review your played games and every tsumego radar finding detected in them.</p>
+      </div>
+      <div class="tsu-header-right">
+        <div class="tsu-stats-strip">
+          <span class="tsu-stat-chip">Games <b>${stats.totalGames}</b></span>
+          <span class="tsu-stat-chip">With findings <b>${stats.gamesWithFindings}</b></span>
+          <span class="tsu-stat-chip">Radar findings <b>${stats.totalFindings}</b></span>
+        </div>
+        <button type="button" class="button outline" data-action="open-ogs-scanner">Scan OGS archive →</button>
+      </div>
+    </div>
+
+    <div class="tsu-split">
+      <section class="card tsu-list-card">
+        <div class="tsu-list-head">
+          <div class="tsu-list-title"><h3>Played Games</h3><span>${filtered.length} ${filtered.length === 1 ? 'game' : 'games'}</span></div>
+          <div class="hist-filter-row" role="tablist" aria-label="Filter game history">
+            <button type="button" class="hist-filter${historyUi.filter === 'all' ? ' active' : ''}" data-hist-filter="all">All (${allGames.length})</button>
+            <button type="button" class="hist-filter${historyUi.filter === 'findings' ? ' active' : ''}" data-hist-filter="findings">With findings (${stats.gamesWithFindings})</button>
+            <button type="button" class="hist-filter${historyUi.filter === 'local' ? ' active' : ''}" data-hist-filter="local">Local</button>
+            <button type="button" class="hist-filter${historyUi.filter === 'ogs' ? ' active' : ''}" data-hist-filter="ogs">OGS</button>
+          </div>
+        </div>
+        <div class="tsu-list-scroll">
+          ${filtered.length ? filtered.map(g => {
+            const sel = g.id === selected?.id ? ' selected' : '';
+            const fCount = g.findings?.length || 0;
+            const masked = isFairPlayHiddenInHistory(g);
+            return `<button type="button" class="tsu-item${sel}" data-hist-select="${escape(g.id)}">
+              <div class="tsu-item-top">
+                <span class="tsu-badge ${g.source === 'ogs' ? 'tsu-badge-live' : 'tsu-badge-rank'}">${g.source === 'ogs' ? 'OGS' : 'LOCAL'}</span>
+                <span class="tsu-badge tsu-badge-rank">${g.size}×${g.size}</span>
+                ${masked
+                  ? '<span class="tsu-badge tsu-badge-tenuki">Fair-play hidden</span>'
+                  : fCount
+                    ? `<span class="tsu-badge tsu-badge-recur">${fCount} ${fCount === 1 ? 'finding' : 'findings'}</span>`
+                    : ''}
+              </div>
+              <div class="tsu-item-title">${escape(g.name)}</div>
+              <div class="tsu-item-meta">
+                <span>${escape(g.black)} vs ${escape(g.white)}</span>
+                <span>·</span>
+                <span>${g.moveCount} ${g.moveCount === 1 ? 'move' : 'moves'}</span>
+                <span>·</span>
+                <span>${escape(formatHistoryDate(g.updatedAt))}</span>
+              </div>
+            </button>`;
+          }).join('') : `<div class="tsu-empty">${allGames.length ? 'No games match this filter.' : 'No played games recorded yet. Play a local or OGS game and it will appear here along with any tsumego radar findings.'}</div>`}
+        </div>
+      </section>
+
+      <section class="hist-detail">
+        ${selected ? `
+          <div class="card hist-game-head">
+            <div class="hist-game-info">
+              <div class="tsu-item-top" style="margin-bottom:6px">
+                <span class="tsu-badge ${selected.source === 'ogs' ? 'tsu-badge-live' : 'tsu-badge-rank'}">${selected.source === 'ogs' ? 'ONLINE GO SERVER' : 'LOCAL PLAY'}</span>
+                <span class="tsu-badge tsu-badge-rank">${selected.size}×${selected.size} · ${escape(selected.rules)} · ${selected.komi} komi</span>
+                <span class="tsu-badge tsu-badge-rank">${escape(selected.status)}</span>
+              </div>
+              <h2>${escape(selected.name)}</h2>
+              <p class="hist-game-sub">
+                <span><i class="stone black"></i> ${escape(selected.black)}</span>
+                <span>vs</span>
+                <span><i class="stone white"></i> ${escape(selected.white)}</span>
+                <span>·</span>
+                <span>${selected.moveCount} ${selected.moveCount === 1 ? 'move' : 'moves'}</span>
+                <span>·</span>
+                <span>${escape(formatHistoryDate(selected.updatedAt))}</span>
+              </p>
+            </div>
+            <div class="hist-game-actions">
+              <button type="button" class="button primary" data-hist-open="${escape(selected.id)}">Open on board</button>
+              ${canScan ? `<button type="button" class="button outline" data-hist-scan="${escape(selected.id)}" ${scanningThis ? 'disabled' : ''}>${scanningThis ? 'Scanning…' : (findings.length ? 'Rescan moves' : 'Scan moves')}</button>` : ''}
+              ${selected.url ? `<a class="button outline" href="${escape(selected.url)}" target="_blank" rel="noreferrer">OGS ${icon('external')}</a>` : ''}
+              <button type="button" class="button outline hist-delete" data-hist-delete="${escape(selected.id)}">Remove</button>
+            </div>
+          </div>
+          ${historyUi.scanStatus ? `<div class="hist-status" role="status">${escape(historyUi.scanStatus)}</div>` : ''}
+          <div class="hist-findings-section">
+            <div class="hist-findings-head">
+              <h3>${icon('puzzle')} Tsumego radar findings</h3>
+              <span>${hiddenForFairPlay ? 'Paused during live OGS game' : `${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}`}</span>
+            </div>
+            ${hiddenForFairPlay ? `
+              <div class="card tsu-empty">Fair-play mode: radar findings for this active OGS game stay hidden until the game finishes.</div>
+            ` : findings.length ? `
+              <div class="hist-findings-grid">
+                ${findings.map(f => {
+                  const st = progress[String(f.problem_id)];
+                  const statusBadge = st?.solved > 0
+                    ? '<span class="tsu-badge tsu-badge-ok">Solved</span>'
+                    : st?.last_result === 'fail'
+                      ? '<span class="tsu-badge tsu-badge-trap">Due review</span>'
+                      : '';
+                  return `<article class="card hist-finding-card">
+                    <div class="live-pills">
+                      <span class="live-pill hot">Move ${f.move_num}</span>
+                      <span class="live-pill rank">${escape(f.level)} · ${escape(f.qtype)}</span>
+                      ${f.near_last ? '<span class="live-pill">Near last move</span>' : ''}
+                      ${statusBadge}
+                    </div>
+                    <div class="live-tsumego-title">
+                      <span class="stone ${f.to_play === 'W' ? 'white' : 'black'}"></span>
+                      <strong>${f.to_play === 'W' ? 'White' : 'Black'} to play · ${escape(f.region)}</strong>
+                    </div>
+                    <div class="live-tsumego-meta">${escape(f.book_title)} · #${f.problem_id} · ${f.matched_stones}/${f.problem_stones} stones (${Math.round((f.recall || 0) * 100)}%)</div>
+                    <div class="hist-finding-actions">
+                      <button type="button" class="button outline" data-hist-view-move="${escape(selected.id)}" data-hist-move="${f.move_num}" data-hist-pid="${f.problem_id}">View move ${f.move_num}</button>
+                      <button type="button" class="button primary" data-hist-practice="${escape(selected.id)}" data-hist-pid="${f.problem_id}">Practice tsumego</button>
+                    </div>
+                  </article>`;
+                }).join('')}
+              </div>
+            ` : `
+              <div class="card tsu-empty">
+                ${selected.size !== 19
+                  ? 'Tsumego radar matches 19×19 board positions.'
+                  : canScan
+                    ? 'No radar findings recorded yet for this game. Click <strong>Scan moves</strong> above to check every move against all 5,635 tsumego.'
+                    : 'Play at least 5 moves on a 19×19 board to detect tsumego radar findings.'}
+              </div>
+            `}
+          </div>
+        ` : `<div class="card tsu-empty">Select a game on the left to review its moves and tsumego radar findings.</div>`}
+      </section>
+    </div>
+  `;
+}
 function canMove() {
   if (state.review !== null) return false;
   if (!state.online) return !finishedLocal();
@@ -107,7 +681,18 @@ function render() {
     const stone = engine.board[y][x]; const last = current?.x===x && current?.y===y;
     points += `<button class="point${stone ? ` stone ${stone===1?'black':'white'}` : ' empty'}${last?' latest':''}" type="button" data-point="${x},${y}" tabindex="${x===Math.floor(w/2)&&y===Math.floor(h/2)?0:-1}" ${allow&&!stone?'':'aria-disabled="true"'} style="${attr(x0+x*unit,y0+y*unit)}" aria-label="${coordinate(x,y,h)}${stone ? `, ${turnName(stone)} stone` : ''}"></button>`;
   }
-  board.innerHTML = `<div class="wood ${engine.player===2?'white-turn':''}" style="--unit:${unit}%"><svg class="grid" viewBox="0 0 100 100" aria-hidden="true">${field}</svg><div class="coordinates" aria-hidden="true">${labels}</div>${points}${live?'':`<div class="board-overlay">${escape(remote.message || 'Loading OGS game…')}</div>`}</div>`;
+  let regionOverlay = '';
+  const { items: shownLive, fromQueue: shownFromQueue } = visibleLiveMatches();
+  const highlighted = !shownFromQueue && shownLive.find(m => m.problem_id === liveTsumego.highlightId);
+  if (live && highlighted?.bbox && w === 19 && h === 19) {
+    const [bx1, by1, bx2, by2] = highlighted.bbox;
+    const left = Math.max(1, x0 + (bx1 - 0.55) * unit);
+    const top = Math.max(1, y0 + (by1 - 0.55) * unit);
+    const right = Math.min(99, x0 + (bx2 + 0.55) * unit);
+    const bottom = Math.min(99, y0 + (by2 + 0.55) * unit);
+    regionOverlay = `<div class="tsumego-region" aria-hidden="true" style="left:${left}%;top:${top}%;width:${right - left}%;height:${bottom - top}%"></div>`;
+  }
+  board.innerHTML = `<div class="wood ${engine.player===2?'white-turn':''}" style="--unit:${unit}%"><svg class="grid" viewBox="0 0 100 100" aria-hidden="true">${field}</svg><div class="coordinates" aria-hidden="true">${labels}</div>${regionOverlay}${points}${live?'':`<div class="board-overlay">${escape(remote.message || 'Loading OGS game…')}</div>`}</div>`;
   document.querySelector('#board-meta').textContent = `${w} × ${h} BOARD · ${String(engine.rules || 'japanese').toUpperCase()} RULES`;
   document.querySelector('#board-hint').textContent = state.review !== null ? 'Reviewing game history' : allow ? 'Click an intersection to place a stone' : remote ? 'Moves are synchronized with OGS' : 'Start a new game to play again';
   const score = engine.computeScore(true);
@@ -121,13 +706,16 @@ function render() {
   const status = !remote && finishedLocal() ? 'Both players passed' : remote && !remote.ready ? (remote.message || 'Connecting to OGS…') : engine.phase === 'finished' ? 'Game finished' : engine.phase === 'stone removal' ? 'Finish scoring on OGS' : state.review !== null ? `Reviewing move ${loc}` : `${turnName(engine.player)} to play`;
   const playerRow = (color, {name,rank}, prisoners) => `<div class="player${live&&engine.player===color?' current':''}"><span class="stone ${color===1?'black':'white'}"></span><span class="player-name"><strong>${escape(name)}</strong><small>${remote?`${turnName(color)}${remote.engine?` · ${rank || 'Rank unavailable'}`:''}`:'Local player'}</small></span><span class="captures"><b>${prisoners}</b><small>CAPTURES</small></span>${remote?`<span class="player-clock" data-clock="${color===1?'black':'white'}" role="timer" aria-label="${turnName(color)} clock"><b>—</b><small></small></span>`:''}</div>`;
   const button = (action, glyph, text, enable, extra='') => `<button type="button" class="${extra}" data-action="${action}" title="${text}" aria-label="${text}" ${enable?'':'disabled'}>${icon(glyph)}${extra?' '+text:''}</button>`;
-  sidebar.innerHTML = `<section class="card match"><div class="match-top"><span class="tag"><i></i>${remote?'ONLINE GO SERVER':'LOCAL PLAY'}</span>${remote?`<a class="icon-link" href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer" aria-label="Open game on OGS">${icon('external')}</a>`:''}</div><h2>${escape(heading)}</h2><div class="match-meta">${w} × ${h} <b>·</b> ${escape(engine.rules || 'japanese')} rules <b>·</b> ${engine.komi} komi</div><div class="players">${playerRow(1,black,score.black.prisoners)}${playerRow(2,white,score.white.prisoners)}</div><div class="turn"><span class="stone ${engine.player===2?'white':'black'}"></span> ${escape(status)}${remote&&(!remote.ready||engine.phase==='stone removal')?`<a href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer">Open on OGS ${icon('external')}</a>`:''}</div></section>
+  const soundOn = isSoundEnabled();
+  sidebar.innerHTML = `<section class="card match"><div class="match-top"><span class="tag"><i></i>${remote?'ONLINE GO SERVER':'LOCAL PLAY'}</span><span class="match-top-actions"><button type="button" class="icon-link sound-toggle${soundOn?'':' muted'}" data-action="toggle-sound" aria-pressed="${soundOn?'true':'false'}" title="${soundOn?'Mute stone sounds':'Enable stone sounds'}" aria-label="${soundOn?'Mute stone sounds':'Enable stone sounds'}">${icon(soundOn?'volume':'mute')}</button>${remote?`<a class="icon-link" href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer" aria-label="Open game on OGS">${icon('external')}</a>`:''}</span></div><h2>${escape(heading)}</h2><div class="match-meta">${w} × ${h} <b>·</b> ${escape(engine.rules || 'japanese')} rules <b>·</b> ${engine.komi} komi</div><div class="players">${playerRow(1,black,score.black.prisoners)}${playerRow(2,white,score.white.prisoners)}</div><div class="turn"><span class="stone ${engine.player===2?'white':'black'}"></span> ${escape(status)}${remote&&(!remote.ready||engine.phase==='stone removal')?`<a href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer">Open on OGS ${icon('external')}</a>`:''}</div></section>
   <section class="card moves"><div class="card-header"><h3>${icon('layers')} Move history</h3><span>${moves.length} ${moves.length===1?'move':'moves'}</span></div><div class="move-list">${moves.length ? moves.slice(-8).map(m=>`<button data-move="${m.number}" class="${m.number===loc?'selected':''}" title="Review move ${m.number}"><span>${m.number}</span><i class="stone ${m.color===2?'white':'black'}"></i><b>${coordinate(m.x,m.y,h)}</b></button>`).join('') : '<p>No moves yet.</p>'}</div><div class="move-controls">${button('first','first','First move',loc>0)}${button('prev','left','Previous move',loc>0)}${button('next','right','Next move',loc<moves.length)}${button('last','last','Latest move',loc<moves.length)}</div></section>
   <div class="actions">${remote?button('resign','flag','Resign',isPlayer()&&remote.ready&&!remote.pending&&engine.phase==='play','button outline'):button('undo','undo','Undo',moves.length>0&&state.review===null,'button outline')}${button('pass','skip','Pass',allow,'button outline')}</div><div class="notice" role="status">${escape(state.notice)}</div>
   <button class="online-call" data-action="online"><span class="online-icon">${icon('globe')}</span><span><strong id="match-cta">Find a match</strong><small>Play on the Online Go Server</small></span>${icon('arrow')}</button>`;
   updateMatchPanel();
   renderClocks();
   renderChat();
+  syncCurrentGameToHistory(engine, moves);
+  scheduleLiveTsumego(engine, moves, loc);
 }
 function renderChat() {
   const remote=state.online;
@@ -188,7 +776,16 @@ function renderClocks() {
     node.classList.toggle('running',Boolean(clock.running));
   }
 }
-function save() { try { localStorage.setItem('sente-local', JSON.stringify({size:state.size,moves:state.localMoves})); } catch {} }
+function save() {
+  try {
+    localStorage.setItem(LOCAL_GAME_KEY, JSON.stringify({
+      id: state.localGameId,
+      startedAt: state.localStartedAt,
+      size: state.size,
+      moves: state.localMoves,
+    }));
+  } catch {}
+}
 function notice(text) { state.notice = text; render(); }
 function leaveOnline() {
   const remote=state.online;
@@ -234,7 +831,7 @@ function resetMatch(userId = null) {
   updateMatchPanel();
 }
 function setMatchUpdate(update) { Object.assign(match,update); updateMatchPanel(); }
-const matchKey = id => `sente-match-${id}`;
+const matchKey = id => `gotogether-match-${id}`;
 function startMatch(preferences, resume=false) {
   const userId = state.session?.user?.id;
   if(!userId || userId!==match.userId || match.watcher) return;
@@ -348,7 +945,7 @@ async function friendsDialog() {
 }
 function callDialog(friendId,name) {
   if(!Number.isSafeInteger(friendId)||friendId<=0) return;
-  modal('Call a friend',`<p>Call <strong>${escape(name)}</strong> while they’re signed in to Sente. Your browser will ask for microphone or camera access. Your friend must accept before media is shared.</p><div class="match-submit"><button class="button primary" data-action="start-call" data-friend-id="${friendId}" data-mode="audio">Audio call</button><button class="button outline" data-action="start-call" data-friend-id="${friendId}" data-mode="video">Video call</button><button class="text-button" data-action="friends">Back to friends</button></div>`);
+  modal('Call a friend',`<p>Call <strong>${escape(name)}</strong> while they’re signed in to GoTogether. Your browser will ask for microphone or camera access. Your friend must accept before media is shared.</p><div class="match-submit"><button class="button primary" data-action="start-call" data-friend-id="${friendId}" data-mode="audio">Audio call</button><button class="button outline" data-action="start-call" data-friend-id="${friendId}" data-mode="video">Video call</button><button class="text-button" data-action="friends">Back to friends</button></div>`);
 }
 let challengePending=false;
 function challengeDialog(friendId, name) {
@@ -399,9 +996,9 @@ async function onlineDialog() {
     catch(error) { target.textContent = error.message; }
   }
 }
-function openGame(id) {
+function openGame(id, pendingReview = null) {
   dialog.close(); leaveOnline();
-  const remote = {id, ready:false, pending:false, clockFrozenAt:null, chat:[]}; state.online = remote;
+  const remote = {id, ready:false, pending:false, clockFrozenAt:null, chat:[], pendingReview}; state.online = remote;
   setMode('play');
   remote.clockTimer=setInterval(renderClocks,250);
   render();
@@ -417,7 +1014,7 @@ function openGame(id) {
     }
     if (!live() || !socket.connected) return;
     remote.authenticated = Boolean(jwt);
-    socket.authenticate({jwt, client:'Sente',client_version:'0.1.0'});
+    socket.authenticate({jwt, client:'GoTogether',client_version:'0.1.0'});
     socket.send('game/connect',{game_id:id,chat:true});
   };
   socket.on('connect', subscribe);
@@ -447,10 +1044,35 @@ function openGame(id) {
   socket.on(`${prefix}/gamedata`,data=>{
     if(!live()) return;
     try {
+      const prevMoves = remote.hadData && remote.engine ? history(remote.engine).length : null;
+      const prevScore = remote.hadData && remote.engine ? remote.engine.computeScore(true) : null;
       remote.engine=onlinePosition(data); remote.engine.setLastOfficialMove(); remote.ready=true; remote.pending=false;
+      const nextMoves = history(remote.engine);
+      if (prevMoves !== null && nextMoves.length > prevMoves) {
+        const latest = nextMoves[nextMoves.length - 1];
+        if (latest && latest.x >= 0 && latest.y >= 0) {
+          const nextScore = remote.engine.computeScore(true);
+          const captured = prevScore ? Math.max(0, (nextScore.black.prisoners - prevScore.black.prisoners) + (nextScore.white.prisoners - prevScore.white.prisoners)) : 0;
+          playStoneSound('move', { captured });
+        }
+      }
+      remote.hadData = true;
       if(data.clock) { remote.clock=data.clock; remote.clockFrozenAt=null; }
       remote.finalClock=data.final_clock;
-      state.review=null; clearTimeout(loading); render();
+      const pr = remote.pendingReview;
+      remote.pendingReview = null;
+      if (pr && pr.moveNum !== null && pr.moveNum !== undefined) {
+        state.review = pr.moveNum >= nextMoves.length ? null : Math.max(0, pr.moveNum);
+        if (pr.highlightProblemId) {
+          const saved = gameHistory.get(`ogs:${remote.id}`);
+          const finding = (saved?.findings || []).find(f => f.problem_id === pr.highlightProblemId);
+          if (finding) liveTsumego.matches = [finding];
+          liveTsumego.highlightId = pr.highlightProblemId;
+        }
+      } else {
+        state.review = null;
+      }
+      clearTimeout(loading); render();
     } catch { remote.message='This OGS game could not be displayed'; render(); }
   });
   socket.on(`${prefix}/clock`,clock=>{
@@ -465,7 +1087,14 @@ function openGame(id) {
       if(data.move_number!==engine.last_official_move.move_number+1) { reload(); return; }
       engine.jumpToLastOfficialMove();
       const m=engine.decodeMoves(data.move)[0];
-      engine.place(m.x,m.y,false,false,true,true,true); engine.setLastOfficialMove(); remote.pending=false; state.notice=''; render();
+      const before=engine.computeScore(true);
+      engine.place(m.x,m.y,false,false,true,true,true); engine.setLastOfficialMove(); remote.pending=false; state.notice='';
+      if(m.x>=0 && m.y>=0) {
+        const after=engine.computeScore(true);
+        const captured=Math.max(0,(after.black.prisoners-before.black.prisoners)+(after.white.prisoners-before.white.prisoners));
+        playStoneSound('move',{captured});
+      }
+      render();
     } catch { reload(); }
   });
   socket.on(`${prefix}/phase`,phase=>{
@@ -480,7 +1109,17 @@ function openGame(id) {
 function submit(x,y) {
   if(!canMove()) return;
   if(!state.online) {
-    try { play(local,x,y); state.localMoves.push([x,y]); save(); notice(''); }
+    try {
+      const before=local.computeScore(true);
+      play(local,x,y);
+      state.localMoves.push([x,y]);
+      if(x>=0 && y>=0) {
+        const after=local.computeScore(true);
+        const captured=Math.max(0,(after.black.prisoners-before.black.prisoners)+(after.white.prisoners-before.white.prisoners));
+        playStoneSound('move',{captured});
+      }
+      save(); notice('');
+    }
     catch(error) { notice('That intersection is not a legal move.'); }
     return;
   }
@@ -542,12 +1181,108 @@ app.addEventListener('click',async e=>{
   }
   if(el.dataset.move) review(Number(el.dataset.move));
   if(el.dataset.game) openGame(Number(el.dataset.game));
-  if(el.dataset.size) { dialog.close(); leaveOnline(); state.size=Number(el.dataset.size); state.localMoves=[]; local=localPosition(state.size);save();render(); }
+  if(el.dataset.size) {
+    dialog.close();
+    leaveOnline();
+    state.size=Number(el.dataset.size);
+    state.localMoves=[];
+    state.localGameId=newLocalGameId();
+    state.localStartedAt=Date.now();
+    local=localPosition(state.size);
+    save();
+    render();
+    return;
+  }
+  if(el.dataset.histFilter) {
+    historyUi.filter = el.dataset.histFilter;
+    historyUi.scanStatus = '';
+    renderHistory();
+    return;
+  }
+  if(el.dataset.histSelect) {
+    historyUi.selectedId = el.dataset.histSelect;
+    historyUi.scanStatus = '';
+    renderHistory();
+    return;
+  }
+  if(el.dataset.histOpen) {
+    openHistoricalGame(el.dataset.histOpen);
+    return;
+  }
+  if(el.dataset.histScan) {
+    scanHistoricalGame(el.dataset.histScan);
+    return;
+  }
+  if(el.dataset.histDelete) {
+    const id = el.dataset.histDelete;
+    gameHistory.remove(id);
+    if (historyUi.selectedId === id) historyUi.selectedId = null;
+    historyUi.scanStatus = '';
+    updateHistoryBadge();
+    renderHistory();
+    return;
+  }
+  if(el.dataset.histViewMove) {
+    openHistoricalGame(el.dataset.histViewMove, {
+      moveNum: Number(el.dataset.histMove),
+      highlightProblemId: Number(el.dataset.histPid) || null,
+    });
+    return;
+  }
+  if(el.dataset.histPractice) {
+    const game = gameHistory.get(el.dataset.histPractice);
+    const pid = Number(el.dataset.histPid);
+    const finding = (game?.findings || []).find(f => f.problem_id === pid);
+    if (finding) openMatchedTsumego(finding, { from: 'history' });
+    return;
+  }
+  if(el.dataset.liveHighlight) {
+    const pid = Number(el.dataset.liveHighlight);
+    liveTsumego.highlightId = liveTsumego.highlightId === pid ? null : pid;
+    render();
+    return;
+  }
+  if(el.dataset.liveDismiss) {
+    const pid = Number(el.dataset.liveDismiss);
+    liveTsumego.dismissed.add(pid);
+    if (liveTsumego.highlightId === pid) { liveTsumego.highlightId = null; render(); }
+    else renderLiveTsumego();
+    return;
+  }
+  if(el.dataset.livePractice) {
+    const pid = Number(el.dataset.livePractice);
+    const { items } = visibleLiveMatches();
+    const item = items.find(m => m.problem_id === pid);
+    if (item) openMatchedTsumego(item, { from: 'play' });
+    return;
+  }
   const max=history(active()).length, n=state.review??max;
   switch(el.dataset.action) {
+    case 'toggle-sound': {
+      const next = setSoundEnabled(!isSoundEnabled());
+      if (next) playStoneSound('move', { enabled: true });
+      render();
+      break;
+    }
+    case 'toggle-live-tsumego':
+      liveTsumego.enabled = !liveTsumego.enabled;
+      try { localStorage.setItem(LIVE_TSUMEGO_KEY, liveTsumego.enabled ? 'on' : 'off'); } catch {}
+      liveTsumego.lastKey = '';
+      if (!liveTsumego.enabled) { liveTsumego.matches = []; liveTsumego.highlightId = null; liveTsumego.loading = false; }
+      render();
+      break;
     case 'local': setMode('play'); leaveOnline(); setMode('play'); break;
     case 'online': onlineDialog(); break;
     case 'friends': friendsDialog(); break;
+    case 'history':
+      if (el.dataset.historyFocus) historyUi.selectedId = el.dataset.historyFocus;
+      historyUi.scanStatus = '';
+      setMode('history');
+      break;
+    case 'open-ogs-scanner':
+      setMode('tsumego');
+      void tsumego.openOgsScanner();
+      break;
     case 'tsumego': setMode('tsumego'); break;
     case 'call-friend': callDialog(Number(el.dataset.friendId),el.dataset.friendName); break;
     case 'start-call': dialog.close(); void calls.start(Number(el.dataset.friendId),el.dataset.mode); break;
@@ -561,6 +1296,17 @@ app.addEventListener('click',async e=>{
       }
       break;
     case 'close': dialog.close(); break;
+    case 'install-app':
+      if (deferredInstallPrompt) {
+        const promptEvent = deferredInstallPrompt;
+        deferredInstallPrompt = null;
+        if (installBtn) installBtn.hidden = true;
+        try {
+          await promptEvent.prompt();
+          await promptEvent.userChoice;
+        } catch { /* ignore canceled prompt */ }
+      }
+      break;
     case 'new': newGame(); break;
     case 'first': review(0); break;
     case 'prev': review(n-1); break;
@@ -579,6 +1325,7 @@ board.addEventListener('keydown',e=>{
   if(next){e.target.tabIndex=-1;next.tabIndex=0;next.focus();}
 });
 render();
+updateHistoryBadge();
 session().catch(()=>{});
 const authStatus = new URLSearchParams(location.search).get('ogs');
 if(authStatus) {
@@ -592,7 +1339,7 @@ if(authStatus) {
     ['grant-rejected','OGS rejected the authorization code. Start a fresh sign-in and verify the exact redirect URI.'],
     ['token-unreachable','The Worker did not get an HTTP response from the OGS token endpoint. Try again shortly.'],
     ['token-timeout','The OGS token exchange took too long. Start a fresh sign-in to retry.'],
-    ['token-redirected','The OGS token endpoint sent an unexpected redirect. Sente did not forward your credentials.'],
+    ['token-redirected','The OGS token endpoint sent an unexpected redirect. GoTogether did not forward your credentials.'],
     ['token-rejected','OGS did not issue an access token. Check that the app uses the authorization code grant.'],
     ['profile-forbidden','OGS issued an access token but refused to let it read your profile.'],
     ['profile-unavailable','OGS issued an access token, but the Worker could not read your OGS profile.']

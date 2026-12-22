@@ -1,4 +1,4 @@
-// Kaya-wood HTML5 Canvas Goban renderer for Sente Tsumego Studio
+// Kaya-wood HTML5 Canvas Goban renderer for GoTogether Tsumego Studio
 import { COLS_HUMAN } from './tsumego-engine.js';
 
 export class TsumegoBoard {
@@ -151,7 +151,7 @@ export class TsumegoBoard {
     const oy = (dim - (rows - 1) * cell) / 2;
     this.layout = { x1, y1, x2, y2, cell, ox, oy };
 
-    // Kaya wood matching Sente's warm board palette
+    // Kaya wood matching GoTogether's warm board palette
     const grad = ctx.createLinearGradient(0, 0, dim, dim);
     grad.addColorStop(0, '#ecc086');
     grad.addColorStop(0.5, '#e4b375');
