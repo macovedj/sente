@@ -4,6 +4,7 @@ export async function build() {
   await mkdir('dist/vendor', {recursive:true});
   await cp('index.html','dist/index.html');
   await cp('src','dist/src',{recursive:true});
+  await cp('data','dist/data',{recursive:true});
   for(const font of ['plus-jakarta-sans','space-grotesk']) {
     const src = `node_modules/@fontsource-variable/${font}`;
     const dest = `dist/vendor/${font}`;

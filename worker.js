@@ -34,11 +34,13 @@ async function unseal(value,secret) {
 class OgsHttpError extends Error {
   constructor(status) { super('OGS request failed'); this.status=status; }
 }
-async function getOgs(path,access) {
-  const url=OGS+path;
+async function fetchOgs(path,access,accept='application/json') {
+  const url=path.startsWith(`${OGS}/`)?path:OGS+path;
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),10000);
-  const options={headers:{authorization:`Bearer ${access}`,accept:'application/json'},redirect:'manual',signal:controller.signal};
+  const reqHeaders={accept};
+  if(access) reqHeaders.authorization=`Bearer ${access}`;
+  const options={headers:reqHeaders,redirect:'manual',signal:controller.signal};
   try {
     let res=await fetch(url,options);
     const location=res.headers.get('location');
@@ -47,8 +49,11 @@ async function getOgs(path,access) {
       res=await fetch(`${url}/`,options);
     }
     if(!res.ok) throw new OgsHttpError(res.status);
-    return await res.json();
+    return res;
   } finally { clearTimeout(timeout); }
+}
+async function getOgs(path,access) {
+  return await (await fetchOgs(path,access,'application/json')).json();
 }
 class OAuthFailure extends Error {
   constructor(reason) { super(reason); this.reason=reason; }
@@ -120,9 +125,87 @@ export default {
         return fail(error instanceof OAuthFailure ? error.reason : 'error');
       }
     }
-    if(!['/api/session','/api/ogs/games','/api/ogs/socket'].includes(path)) return json({error:'Not found'},404);
+    const apiRoutes=['/api/session','/api/ogs/games','/api/ogs/socket','/api/ogs/player','/api/ogs/history','/api/ogs/sgf'];
+    if(!apiRoutes.includes(path)) return json({error:'Not found'},404);
     const session=configured?await unseal(getCookie(request,SESSION),env.SESSION_SECRET):null;
     if(path==='/api/session') return json({configured,user:session?.user||null});
+    if(path==='/api/ogs/player') {
+      const username=String(url.searchParams.get('username')||'').trim();
+      if(!username||username.length>64||/[\r\n]/.test(username)) return json({error:'Enter a valid OGS username.'},400);
+      try {
+        const data=await getOgs(`/api/v1/players/?username=${encodeURIComponent(username)}`,session?.access);
+        const list=Array.isArray(data.results)?data.results:[];
+        const found=list.find(p=>String(p?.username||'').toLowerCase()===username.toLowerCase())||list[0];
+        if(!found||!Number.isSafeInteger(Number(found.id))) return json({error:`No OGS player found for "${username}".`},404);
+        const rating=found.ratings?.overall?.rating ?? null;
+        return json({id:Number(found.id),username:String(found.username),ranking:Number.isFinite(Number(found.ranking))?Number(found.ranking):null,rating:Number.isFinite(Number(rating))?Number(rating):null});
+      } catch(error) {
+        if(error instanceof OgsHttpError && error.status===429) return json({error:'OGS rate limit reached. Wait a moment and try again.'},429);
+        return json({error:'Could not look up that OGS player right now.'},502);
+      }
+    }
+    if(path==='/api/ogs/history') {
+      const rawId=url.searchParams.get('player_id');
+      const playerId=rawId?Number(rawId):Number(session?.user?.id||0);
+      if(!Number.isSafeInteger(playerId)||playerId<=0) return json({error:'Provide an OGS player ID or connect your OGS account.'},400);
+      const limit=Math.max(1,Math.min(100,Number(url.searchParams.get('limit'))||50));
+      try {
+        const games=[];
+        let nextPath=`/api/v1/players/${playerId}/games/?ordering=-ended&ended__isnull=false&width=19&height=19&page_size=50`;
+        for(let page=0; page<4 && nextPath && games.length<limit; page++) {
+          const data=await getOgs(nextPath,session?.access);
+          for(const g of Array.isArray(data.results)?data.results:[]) {
+            if(g.annulled) continue;
+            const outcome=String(g.outcome||'');
+            if(outcome.toLowerCase().includes('cancel')) continue;
+            if(Number(g.width)!==19||Number(g.height)!==19) continue;
+            const id=Number(g.id);
+            if(!Number.isSafeInteger(id)||id<=0) continue;
+            const black=g.players?.black||{};
+            const white=g.players?.white||{};
+            const isBlack=Number(black.id)===playerId;
+            games.push({
+              id,
+              name:String(g.name||`${black.username||'Black'} vs. ${white.username||'White'}`).slice(0,160),
+              url:`${OGS}/game/${id}`,
+              width:19,
+              height:19,
+              ranked:Boolean(g.ranked),
+              ended:String(g.ended||''),
+              outcome:outcome.slice(0,60),
+              player_color:isBlack?'B':'W',
+              won:isBlack?!g.black_lost:!g.white_lost,
+              black:String(black.username||'Black').slice(0,64),
+              white:String(white.username||'White').slice(0,64)
+            });
+            if(games.length>=limit) break;
+          }
+          if(typeof data.next==='string'&&data.next.startsWith(`${OGS}/api/v1/`)) {
+            nextPath=data.next;
+          } else {
+            nextPath='';
+          }
+        }
+        return json({player_id:playerId,games});
+      } catch(error) {
+        if(error instanceof OgsHttpError && error.status===429) return json({error:'OGS rate limit reached. Try fewer games or wait a moment.'},429);
+        return json({error:'Could not fetch finished games from OGS.'},502);
+      }
+    }
+    if(path==='/api/ogs/sgf') {
+      const id=Number(url.searchParams.get('id'));
+      if(!Number.isSafeInteger(id)||id<=0) return json({error:'Invalid OGS game ID.'},400);
+      try {
+        const res=await fetchOgs(`/api/v1/games/${id}/sgf`,session?.access,'application/x-go-sgf, text/plain');
+        const sgf=await res.text();
+        if(!sgf.trim().startsWith('(')) return json({error:'OGS did not return a valid SGF.'},502);
+        return new Response(sgf,{status:200,headers:{...headers,'Content-Type':'text/plain; charset=utf-8','Cache-Control':session?'private, max-age=3600':'public, max-age=86400'}});
+      } catch(error) {
+        if(error instanceof OgsHttpError && error.status===429) return json({error:'OGS rate limit reached.'},429);
+        if(error instanceof OgsHttpError && (error.status===403||error.status===404)) return json({error:'Game SGF is private or unavailable.'},error.status);
+        return json({error:'Could not download game SGF from OGS.'},502);
+      }
+    }
     if(!session) return json({error:'Reconnect your OGS account to continue.'},401);
     try {
       if(path==='/api/ogs/socket') {

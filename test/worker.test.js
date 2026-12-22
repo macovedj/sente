@@ -81,3 +81,47 @@ test('OAuth failure identifies the failing stage without returning upstream deta
     assert.equal(await result.text(),'');
   }
 });
+
+test('public OGS player, history, and SGF proxy endpoints validate inputs and filter games',async t=>{
+  t.mock.method(globalThis,'fetch',async (url)=>{
+    const u=new URL(url);
+    assert.equal(u.origin,'https://online-go.com');
+    if(u.pathname==='/api/v1/players/') {
+      return Response.json({results:[{id:849403,username:'djmacovei',ranking:22.4,ratings:{overall:{rating:1383}}}]});
+    }
+    if(u.pathname==='/api/v1/players/849403/games/') {
+      return Response.json({
+        next:null,
+        results:[
+          {id:101,name:'Good Game',width:19,height:19,ranked:true,ended:'2026-12-20T00:00:00Z',outcome:'Resignation',black_lost:false,white_lost:true,players:{black:{id:849403,username:'djmacovei'},white:{id:2,username:'opp'}}},
+          {id:102,name:'Cancelled',width:19,height:19,ranked:true,ended:'2026-12-19T00:00:00Z',outcome:'Cancellation',players:{black:{id:849403,username:'djmacovei'},white:{id:3,username:'opp2'}}},
+          {id:103,name:'9x9 Game',width:9,height:9,ranked:true,ended:'2026-12-18T00:00:00Z',outcome:'Resignation',players:{black:{id:849403,username:'djmacovei'},white:{id:4,username:'opp3'}}}
+        ]
+      });
+    }
+    if(u.pathname==='/api/v1/games/101/sgf') {
+      return new Response('(;GM[1]SZ[19];B[pd];W[dd])',{status:200,headers:{'content-type':'text/plain'}});
+    }
+    throw new Error(`Unexpected upstream URL: ${url}`);
+  });
+
+  assert.equal((await worker.fetch(request('/api/ogs/player'),{})).status,400);
+  const pRes=await worker.fetch(request('/api/ogs/player?username=djmacovei'),{});
+  assert.equal(pRes.status,200);
+  assert.deepEqual(await pRes.json(),{id:849403,username:'djmacovei',ranking:22.4,rating:1383});
+
+  assert.equal((await worker.fetch(request('/api/ogs/history'),{})).status,400);
+  const hRes=await worker.fetch(request('/api/ogs/history?player_id=849403&limit=25'),{});
+  assert.equal(hRes.status,200);
+  const hData=await hRes.json();
+  assert.equal(hData.player_id,849403);
+  assert.equal(hData.games.length,1);
+  assert.equal(hData.games[0].id,101);
+  assert.equal(hData.games[0].player_color,'B');
+  assert.equal(hData.games[0].won,true);
+
+  assert.equal((await worker.fetch(request('/api/ogs/sgf?id=abc'),{})).status,400);
+  const sRes=await worker.fetch(request('/api/ogs/sgf?id=101'),{});
+  assert.equal(sRes.status,200);
+  assert.equal(await sRes.text(),'(;GM[1]SZ[19];B[pd];W[dd])');
+});

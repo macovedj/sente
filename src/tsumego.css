@@ -1,0 +1,634 @@
+/* Sente Tsumego Studio — warm paper & jade styling matching Sente */
+.tsu-hidden { display: none !important; }
+
+.tsu-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.tsu-header-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tsu-subnav {
+  display: inline-flex;
+  background: #efede6;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.tsu-subnav button {
+  border: 0;
+  background: transparent;
+  padding: 7px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tsu-subnav button:hover {
+  color: var(--ink);
+}
+
+.tsu-subnav button.active {
+  background: var(--paper);
+  color: var(--accent);
+  box-shadow: 0 1px 3px rgba(34, 38, 37, 0.08);
+}
+
+.tsu-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: #e4ebe6;
+  color: var(--accent);
+}
+
+.tsu-stats-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tsu-stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font-weight: 650;
+}
+
+.tsu-stat-chip b { color: var(--ink); }
+
+.tsu-sound-btn {
+  min-height: 31px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.tsu-sound-btn:hover { border-color: #829990; color: var(--accent); }
+
+/* Scanner card */
+.tsu-scanner {
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  display: grid;
+  gap: 10px;
+}
+
+.tsu-scanner-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tsu-scanner-row label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tsu-input, .tsu-select {
+  padding: 8px 10px;
+  border: 1px solid #d4d2ca;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 12.5px;
+  min-height: 36px;
+}
+
+.tsu-input { width: 190px; flex: 0 1 auto; }
+.tsu-select { cursor: pointer; }
+
+.tsu-scan-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tsu-progress-wrap {
+  display: grid;
+  gap: 5px;
+}
+
+.tsu-progress-bar {
+  height: 7px;
+  background: #eceae2;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.tsu-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.tsu-progress-text {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Split layout */
+.tsu-split {
+  display: grid;
+  grid-template-columns: minmax(290px, 370px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.tsu-list-card {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 780px;
+}
+
+.tsu-list-head {
+  padding: 13px 14px 10px;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 9px;
+  background: #faf9f5;
+}
+
+.tsu-list-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.tsu-list-title h3 {
+  margin: 0;
+  font-family: 'Space Grotesk Variable', sans-serif;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+
+.tsu-list-title span {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.tsu-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.tsu-filters .tsu-select,
+.tsu-filters .tsu-input {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+
+.tsu-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.tsu-check input {
+  width: auto;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.tsu-list-scroll {
+  overflow-y: auto;
+  flex: 1;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.tsu-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid #eceae2;
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: var(--paper);
+  display: grid;
+  gap: 4px;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.tsu-item:hover {
+  border-color: #9cb3a8;
+  background: #f5f8f5;
+}
+
+.tsu-item.selected {
+  border-color: var(--accent);
+  background: #ebf2ed;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.tsu-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tsu-item-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tsu-item-meta {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.tsu-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.tsu-badge-trap { background: #fbe9e7; color: #a8332a; }
+.tsu-badge-missed { background: #fbf1df; color: #9c5b14; }
+.tsu-badge-tenuki { background: #e8f0f7; color: #2b5c8a; }
+.tsu-badge-ok { background: #e4f3e8; color: #21663c; }
+.tsu-badge-rank { background: #efede6; color: #4d534f; }
+.tsu-badge-recur { background: #e9efea; color: var(--accent); }
+
+.tsu-pager {
+  padding: 9px 12px;
+  border-top: 1px solid var(--line);
+  background: #faf9f5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.tsu-pager button {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.tsu-pager button:not(:disabled):hover {
+  border-color: #829990;
+  color: var(--accent);
+}
+
+/* Solver stage */
+.tsu-stage {
+  display: grid;
+  gap: 13px;
+}
+
+.tsu-sprint-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #ebf2ed;
+  border: 1px solid #c6dacb;
+  font-size: 12.5px;
+  color: var(--accent);
+}
+
+.tsu-problem-head {
+  padding: 14px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tsu-problem-head h2 {
+  margin: 0;
+  font-family: 'Space Grotesk Variable', sans-serif;
+  font-size: 20px;
+  letter-spacing: -0.03em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tsu-problem-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.tsu-ext-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.tsu-ext-link:hover { border-color: #829990; background: #f3f6f2; }
+
+.tsu-board-wrap {
+  max-width: 560px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.tsu-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 7px;
+  border: 1px solid #956735;
+  cursor: pointer;
+}
+
+.tsu-status {
+  padding: 10px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: #faf9f5;
+  font-size: 12.5px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tsu-status.ok { background: #e6f4ea; border-color: #b7dfc2; color: #1f5c35; }
+.tsu-status.fail { background: #fceceb; border-color: #efc5c2; color: #9c2f27; }
+.tsu-status.variation { background: #fcf3e3; border-color: #edd5ab; color: #8c5112; }
+.tsu-status.solution { background: #ebf2ed; border-color: #c5d9cb; color: var(--accent); }
+
+.tsu-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+}
+
+.tsu-controls .button {
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.tsu-controls .button.active-toggle {
+  background: #e6efe9;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.tsu-context-card {
+  padding: 13px 15px;
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.tsu-context-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.tsu-kv {
+  background: #faf9f5;
+  border: 1px solid #efede7;
+  border-radius: 7px;
+  padding: 7px 9px;
+}
+.tsu-kv small {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.tsu-kv strong { font-size: 12.5px; color: var(--ink); }
+
+.tsu-recur-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tsu-recur-chips button {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 11px;
+  font-weight: 650;
+}
+.tsu-recur-chips button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Insights & Books */
+.tsu-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.tsu-kpi {
+  padding: 14px 16px;
+  display: grid;
+  gap: 3px;
+}
+
+.tsu-kpi small {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tsu-kpi strong {
+  font-family: 'Space Grotesk Variable', sans-serif;
+  font-size: 28px;
+  letter-spacing: -0.04em;
+  color: var(--ink);
+}
+
+.tsu-kpi span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tsu-sprints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.tsu-section-title {
+  font-family: 'Space Grotesk Variable', sans-serif;
+  font-size: 19px;
+  letter-spacing: -0.03em;
+  margin: 0 0 11px;
+}
+
+.tsu-books-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.tsu-book-card {
+  padding: 15px;
+  display: grid;
+  gap: 9px;
+}
+
+.tsu-book-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tsu-book-head h4 {
+  margin: 0;
+  font-family: 'Space Grotesk Variable', sans-serif;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+
+.tsu-book-cn {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.tsu-book-actions {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.tsu-book-actions .button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.tsu-table-wrap {
+  overflow-x: auto;
+  padding: 4px;
+}
+
+.tsu-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.tsu-table th, .tsu-table td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid #efede7;
+}
+
+.tsu-table th {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tsu-empty {
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+@media (max-width: 900px) {
+  .tsu-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tsu-list-card {
+    max-height: 360px;
+  }
+}

@@ -1,7 +1,9 @@
 import { columns, coordinate, opening, localPosition, onlinePosition, play, history, pack, GobanSocket } from './game.js';
+import { createTsumegoController } from './tsumego-view.js';
 
 const paths = {
   board:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/><circle cx="15" cy="9" r="2.3" fill="currentColor" stroke="none"/>',
+  puzzle:'<circle cx="9" cy="9" r="3.2" fill="currentColor" stroke="none"/><circle cx="15" cy="15" r="3.2"/><path d="M3 12h4m10 0h4M12 3v4m0 10v4"/>',
   globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>', plus:'<path d="M12 5v14M5 12h14"/>', arrow:'<path d="M5 12h14m-6-6 6 6-6 6"/>', external:'<path d="M13 5h6v6m0-6-9 9m7-1v6H5V7h6"/>',
   left:'<path d="m15 18-6-6 6-6"/>', right:'<path d="m9 18 6-6-6-6"/>', first:'<path d="M5 6v12m13 0-6-6 6-6"/>', last:'<path d="M19 6v12M6 18l6-6-6-6"/>', undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12"/>', skip:'<path d="m5 5 10 7-10 7zM19 5v14"/>',
   layers:'<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>', info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>', close:'<path d="m6 6 12 12M6 18 18 6"/>', flag:'<path d="M5 21V4m0 1c6-4 8 4 14 0v10c-6 4-8-4-14 0"/>'
@@ -9,7 +11,7 @@ const paths = {
 const icon = name => `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const OGS = 'https://online-go.com';
-const state = {size:19, localMoves:[...opening], review:null, online:null, session:null, notice:'', clocks:null};
+const state = {size:19, localMoves:[...opening], review:null, online:null, session:null, notice:'', clocks:null, mode:'play'};
 try {
   const stored = JSON.parse(localStorage.getItem('sente-local'));
   if ([9,13,19].includes(stored?.size) && Array.isArray(stored.moves)) {
@@ -21,17 +23,34 @@ let local = localPosition(state.size,state.localMoves);
 const app = document.querySelector('#app');
 app.innerHTML = `<header class="top"><div class="top-inner">
   <a class="brand" href="/" aria-label="Sente home"><span>${icon('board')}</span>Sente<span class="brand-dot">.</span></a>
-  <nav aria-label="Main navigation"><button class="nav-active" data-action="local">${icon('board')} Play</button><button data-action="online">${icon('globe')} Online</button></nav>
+  <nav aria-label="Main navigation"><button class="nav-active" data-action="local">${icon('board')} Play</button><button data-action="online">${icon('globe')} Online</button><button data-action="tsumego">${icon('puzzle')} Tsumego</button></nav>
   <button class="button outline connect" data-action="online">${icon('globe')} <span id="account-label">Connect OGS</span></button>
 </div></header>
-<main class="layout"><div class="intro"><div><div class="eyebrow"><span></span> THE BADUK ROOM</div><h1>Play Go<span>.</span></h1><p>A quiet place to play the game of stones.</p></div><button class="button primary" data-action="new">${icon('plus')} New game</button></div>
-<div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" id="sidebar" aria-label="Game information"></aside></div>
+<main class="layout"><div id="play-view"><div class="intro"><div><div class="eyebrow"><span></span> THE BADUK ROOM</div><h1>Play Go<span>.</span></h1><p>A quiet place to play the game of stones.</p></div><button class="button primary" data-action="new">${icon('plus')} New game</button></div>
+<div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" id="sidebar" aria-label="Game information"></aside></div></div><div id="tsumego-view" class="tsu-hidden"></div>
 <footer><span>SENTE <b>·</b> GO / BADUK / WEIQI</span><a href="${OGS}" target="_blank" rel="noreferrer">Online Go Server ${icon('external')}</a></footer></main>
 <dialog id="dialog"><div id="dialog-body"></div></dialog><div id="announcement" class="sr-only" role="status"></div>`;
 const dialog = document.querySelector('#dialog');
 const sidebar = document.querySelector('#sidebar');
 const board = document.querySelector('#board');
 const label = document.querySelector('#account-label');
+const playView = document.querySelector('#play-view');
+const tsumegoView = document.querySelector('#tsumego-view');
+const tsumego = createTsumegoController({ mountEl: tsumegoView, getSession: () => state.session });
+function setMode(mode) {
+  state.mode = mode;
+  document.querySelectorAll('.top nav button').forEach(b => {
+    const active = (mode === 'tsumego' && b.dataset.action === 'tsumego') || (mode === 'play' && !state.online && b.dataset.action === 'local') || (mode === 'play' && state.online && b.dataset.action === 'online');
+    b.classList.toggle('nav-active', active);
+  });
+  if (mode === 'tsumego') {
+    playView.classList.add('tsu-hidden');
+    tsumego.activate();
+  } else {
+    tsumego.deactivate();
+    playView.classList.remove('tsu-hidden');
+  }
+}
 const active = () => state.online?.engine || local;
 const turnName = color => color === 2 ? 'White' : 'Black';
 const finishedLocal = () => state.localMoves.length >= 2 && state.localMoves.slice(-2).every(([x]) => x < 0);
@@ -108,6 +127,7 @@ async function api(path, options) {
 async function session() {
   const data = await api('/api/session');
   state.session = data; label.textContent = data.user?.username || 'Connect OGS';
+  if (data.user?.username) tsumego.syncSessionUser(data.user.username);
   return data;
 }
 async function onlineDialog() {
@@ -127,6 +147,7 @@ async function onlineDialog() {
 function openGame(id) {
   dialog.close(); leaveOnline();
   const remote = {id, ready:false, pending:false}; state.online = remote;
+  setMode('play');
   render();
   const socket = remote.socket = new GobanSocket('wss://wss.online-go.com', {quiet:true});
   const prefix = `game/${id}`;
@@ -212,8 +233,9 @@ app.addEventListener('click',async e=>{
   if(el.dataset.size) { dialog.close(); leaveOnline(); state.size=Number(el.dataset.size); state.localMoves=[]; local=localPosition(state.size);save();render(); }
   const max=history(active()).length, n=state.review??max;
   switch(el.dataset.action) {
-    case 'local': leaveOnline(); break;
+    case 'local': setMode('play'); leaveOnline(); setMode('play'); break;
     case 'online': onlineDialog(); break;
+    case 'tsumego': setMode('tsumego'); break;
     case 'close': dialog.close(); break;
     case 'new': newGame(); break;
     case 'first': review(0); break;
