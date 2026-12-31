@@ -205,3 +205,40 @@ test('OGS friends, correspondence challenge, and FriendCalls signaling lifecycle
   const afterEnd=await (await callPost(bobCookie,{action:'poll'})).json();
   assert.equal(afterEnd.call,null);
 });
+
+test('public OGS joseki proxy validates IDs and normalizes OJE position payload',async t=>{
+  t.mock.method(globalThis,'fetch',async (url)=>{
+    const u=new URL(url);
+    assert.equal(u.origin,'https://online-go.com');
+    if(u.pathname==='/oje/position'&&u.searchParams.get('id')==='15422') {
+      return Response.json({
+        node_id:'15422',
+        placement:'Q16',
+        play:'.root.Q16',
+        category:'IDEAL',
+        variation_label:'1',
+        description:'## 4-4 Point',
+        marks:'[{"label":"A","position":"O17"}]',
+        parent:{node_id:'15081',placement:'root',category:'IDEAL'},
+        joseki_source:{description:'Opening Theory',url:'https://senseis.xmp.net/?OpeningTheoryMadeEasy'},
+        tags:[{name:'AI'}],
+        child_count:9825,
+        see_also:[22997],
+        next_moves:[{node_id:'15467',placement:'R14',category:'IDEAL',variation_label:'1'}]
+      });
+    }
+    throw new Error(`Unexpected upstream URL: ${url}`);
+  });
+
+  assert.equal((await worker.fetch(request('/api/ogs/joseki?id=bad!'),{})).status,400);
+  const res=await worker.fetch(request('/api/ogs/joseki?id=15422'),{});
+  assert.equal(res.status,200);
+  assert.match(res.headers.get('cache-control')||'',/max-age=3600/);
+  const data=await res.json();
+  assert.equal(data.node_id,'15422');
+  assert.equal(data.placement,'Q16');
+  assert.deepEqual(data.marks,[{label:'A',position:'O17'}]);
+  assert.deepEqual(data.tags,['AI']);
+  assert.equal(data.next_moves.length,1);
+  assert.equal(data.next_moves[0].placement,'R14');
+});

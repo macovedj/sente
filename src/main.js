@@ -5,6 +5,7 @@ import { maxChatLength, chatMessage, addChatMessage, makeChatPayload } from './c
 import { ogsRank } from './rank.js';
 import { friendCalls } from './calls.js';
 import { createTsumegoController } from './tsumego-view.js';
+import { createJosekiController } from './joseki-view.js';
 import { playStoneSound, isSoundEnabled, setSoundEnabled, bindAudioUnlock } from './sound.js';
 import { createGameHistory, formatHistoryDate } from './history.js';
 
@@ -13,6 +14,7 @@ bindAudioUnlock();
 const paths = {
   board:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/><circle cx="15" cy="9" r="2.3" fill="currentColor" stroke="none"/>',
   puzzle:'<circle cx="9" cy="9" r="3.2" fill="currentColor" stroke="none"/><circle cx="15" cy="15" r="3.2"/><path d="M3 12h4m10 0h4M12 3v4m0 10v4"/>',
+  book:'<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
   history:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>', plus:'<path d="M12 5v14M5 12h14"/>', arrow:'<path d="M5 12h14m-6-6 6 6-6 6"/>', external:'<path d="M13 5h6v6m0-6-9 9m7-1v6H5V7h6"/>',
   left:'<path d="m15 18-6-6 6-6"/>', right:'<path d="m9 18 6-6-6-6"/>', first:'<path d="M5 6v12m13 0-6-6 6-6"/>', last:'<path d="M19 6v12M6 18l6-6-6-6"/>', undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12"/>', skip:'<path d="m5 5 10 7-10 7zM19 5v14"/>',
@@ -61,11 +63,11 @@ let local = localPosition(state.size,state.localMoves);
 const app = document.querySelector('#app');
 app.innerHTML = `<header class="top"><div class="top-inner">
   <a class="brand" href="/" aria-label="GoTogether home"><span>${icon('board')}</span>GoTogether<span class="brand-dot">.</span></a>
-  <nav aria-label="Main navigation"><button class="nav-active" data-action="local">${icon('board')} Play</button><button data-action="online">${icon('globe')} Online</button><button data-action="friends">Friends</button><button data-action="history">${icon('history')} History <span id="nav-history-pill" class="nav-pill" hidden>0</span></button><button data-action="tsumego">${icon('puzzle')} Tsumego</button></nav>
+  <nav aria-label="Main navigation"><button class="nav-active" data-action="local">${icon('board')} Play</button><button data-action="online">${icon('globe')} Online</button><button data-action="friends">Friends</button><button data-action="history">${icon('history')} History <span id="nav-history-pill" class="nav-pill" hidden>0</span></button><button data-action="tsumego">${icon('puzzle')} Tsumego</button><button data-action="joseki">${icon('book')} Joseki</button></nav>
   <button class="button outline connect" data-action="online">${icon('globe')} <span id="account-label">Connect OGS</span></button>
 </div></header>
 <main class="layout"><div id="play-view"><div class="intro"><div><div class="eyebrow"><span></span> PLAY &amp; STUDY TOGETHER</div><h1>Play Go<span>.</span></h1><p>Play together locally or on OGS, with friends and live tsumego.</p></div><div class="intro-actions"><button id="install-app" class="button outline" data-action="install-app" hidden>Install app</button><button class="button primary" data-action="new">${icon('plus')} New game</button></div></div>
-<div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" aria-label="Game information"><div class="sidebar" id="sidebar"></div><section id="live-tsumego" class="card live-tsumego" aria-labelledby="live-tsumego-title"></section><section id="game-chat" class="card" aria-labelledby="game-chat-title" hidden><h3 id="game-chat-title">Game chat</h3><div class="chat-log" role="log" aria-label="Game messages" tabindex="0"></div><p class="chat-empty">No messages yet.</p><form id="send-chat"><label class="sr-only" for="chat-draft">Message to your opponent</label><div class="inline"><input id="chat-draft" name="message" maxlength="${maxChatLength}" placeholder="Write a message…" autocomplete="off" required><button class="button primary" type="submit">Send</button></div></form><p class="chat-status" role="status"></p></section></aside></div></div><div id="history-view" class="tsu-hidden"></div><div id="tsumego-view" class="tsu-hidden"></div>
+<div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" aria-label="Game information"><div class="sidebar" id="sidebar"></div><section id="live-tsumego" class="card live-tsumego" aria-labelledby="live-tsumego-title"></section><section id="game-chat" class="card" aria-labelledby="game-chat-title" hidden><h3 id="game-chat-title">Game chat</h3><div class="chat-log" role="log" aria-label="Game messages" tabindex="0"></div><p class="chat-empty">No messages yet.</p><form id="send-chat"><label class="sr-only" for="chat-draft">Message to your opponent</label><div class="inline"><input id="chat-draft" name="message" maxlength="${maxChatLength}" placeholder="Write a message…" autocomplete="off" required><button class="button primary" type="submit">Send</button></div></form><p class="chat-status" role="status"></p></section></aside></div></div><div id="history-view" class="tsu-hidden"></div><div id="tsumego-view" class="tsu-hidden"></div><div id="joseki-view" class="tsu-hidden"></div>
 <footer><span>GOTOGETHER <b>·</b> GO / BADUK / WEIQI</span><a href="${OGS}" target="_blank" rel="noreferrer">Online Go Server ${icon('external')}</a></footer></main>
 <section id="friend-call" class="card" aria-labelledby="call-title" hidden><h2 id="call-title">Friend call</h2><p data-call-status role="status"></p><div class="call-videos"><video data-call-remote autoplay playsinline hidden></video><video data-call-local autoplay playsinline muted hidden></video><audio data-call-audio autoplay></audio></div><div class="match-submit"><button class="button primary" data-call-action="accept" hidden>Accept</button><button class="button outline" data-call-action="mute" hidden>Mute</button><button class="button outline" data-call-action="end">Hang up</button></div></section>
 <dialog id="dialog"><div id="dialog-body"></div></dialog><div id="announcement" class="sr-only" role="status"></div>`;
@@ -101,13 +103,16 @@ if ('serviceWorker' in navigator) {
 const playView = document.querySelector('#play-view');
 const historyView = document.querySelector('#history-view');
 const tsumegoView = document.querySelector('#tsumego-view');
+const josekiView = document.querySelector('#joseki-view');
 const navHistoryPill = document.querySelector('#nav-history-pill');
-const tsumego = createTsumegoController({ mountEl: tsumegoView, getSession: () => state.session });
+const tsumego = createTsumegoController({ mountEl: tsumegoView, getSession: () => state.session, getHistoryGames: () => gameHistory.list() });
+const joseki = createJosekiController({ mountEl: josekiView });
 function setMode(mode) {
   state.mode = mode;
   document.querySelectorAll('.top nav button').forEach(b => {
     const active =
       (mode === 'tsumego' && b.dataset.action === 'tsumego') ||
+      (mode === 'joseki' && b.dataset.action === 'joseki') ||
       (mode === 'history' && b.dataset.action === 'history') ||
       (mode === 'play' && !state.online && b.dataset.action === 'local') ||
       (mode === 'play' && state.online && b.dataset.action === 'online');
@@ -116,9 +121,14 @@ function setMode(mode) {
   playView.classList.toggle('tsu-hidden', mode !== 'play');
   historyView.classList.toggle('tsu-hidden', mode !== 'history');
   if (mode === 'tsumego') {
+    joseki.deactivate();
     tsumego.activate();
+  } else if (mode === 'joseki') {
+    tsumego.deactivate();
+    joseki.activate();
   } else {
     tsumego.deactivate();
+    joseki.deactivate();
   }
   if (mode === 'history') renderHistory();
 }
@@ -130,6 +140,7 @@ function openMatchedTsumego(item, { from = 'play' } = {}) {
   });
   playView.classList.add('tsu-hidden');
   historyView.classList.add('tsu-hidden');
+  joseki.deactivate();
   tsumego.openLiveMatch(item, {
     onReturnToGame: () => setMode(from),
     returnLabel: from === 'history' ? '← Back to history' : '← Back to game',
@@ -241,6 +252,12 @@ function ensureLiveTsumegoWorker() {
       }));
       if (target && enriched.length) {
         gameHistory.recordFindings(target.id, target, enriched);
+        tsumego.recordHistoryMatches(enriched.map(m => ({
+          ...m,
+          game_key: target.source === 'ogs' && target.ogsId ? `ogs:${target.ogsId}` : `local:${target.id}`,
+          game_id: target.source === 'ogs' ? target.ogsId : target.id,
+          game_date: target.updatedAt ? new Date(target.updatedAt).toISOString().slice(0, 10) : '',
+        })));
         updateHistoryBadge();
       }
       const after = gameHistory.get(msg.gameId);
@@ -1284,6 +1301,7 @@ app.addEventListener('click',async e=>{
       void tsumego.openOgsScanner();
       break;
     case 'tsumego': setMode('tsumego'); break;
+    case 'joseki': setMode('joseki'); break;
     case 'call-friend': callDialog(Number(el.dataset.friendId),el.dataset.friendName); break;
     case 'start-call': dialog.close(); void calls.start(Number(el.dataset.friendId),el.dataset.mode); break;
     case 'challenge-friend': challengeDialog(Number(el.dataset.friendId),el.dataset.friendName); break;

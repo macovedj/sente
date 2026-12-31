@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { build } from '../scripts/build.js';
 import { isSoundEnabled, setSoundEnabled, playStoneSound } from '../src/sound.js';
 
@@ -52,9 +54,14 @@ test('favicon.svg is valid, linked in index.html, and bundled into dist/', async
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /<link\s+rel="icon"\s+type="image\/svg\+xml"\s+href="\/favicon\.svg"\s*\/>/);
 
-  await build();
-  const distSvg = readFileSync(new URL('../dist/favicon.svg', import.meta.url), 'utf8');
-  assert.equal(distSvg, svg);
+  const tmp = mkdtempSync(join(tmpdir(), 'gt-sound-'));
+  try {
+    await build(tmp);
+    const distSvg = readFileSync(join(tmp, 'favicon.svg'), 'utf8');
+    assert.equal(distSvg, svg);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('playStoneSound synthesizes stone click, capture clinks, and respects mute preference', () => {

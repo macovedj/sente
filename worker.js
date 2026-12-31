@@ -304,10 +304,61 @@ export default {
       }
     }
 
-    const apiRoutes=['/api/session','/api/ogs/games','/api/ogs/socket','/api/ogs/friends','/api/ogs/challenge','/api/calls','/api/ogs/player','/api/ogs/history','/api/ogs/sgf'];
+    const apiRoutes=['/api/session','/api/ogs/games','/api/ogs/socket','/api/ogs/friends','/api/ogs/challenge','/api/calls','/api/ogs/player','/api/ogs/history','/api/ogs/sgf','/api/ogs/joseki'];
     if(!apiRoutes.includes(path)) return json({error:'Not found'},404);
     const session=configured?await unseal(getCookie(request,SESSION),env.SESSION_SECRET):null;
     if(path==='/api/session') return json({configured,user:session?.user||null});
+
+    if(path==='/api/ogs/joseki') {
+      const rawId=String(url.searchParams.get('id')||'root').trim();
+      if(!/^(root|[1-9]\d{0,9})$/.test(rawId)) return json({error:'Invalid joseki position ID.'},400);
+      try {
+        const data=await getOgs(`/oje/position?id=${encodeURIComponent(rawId)}`,null);
+        let marks=[];
+        if(Array.isArray(data?.marks)) marks=data.marks;
+        else if(typeof data?.marks==='string'&&data.marks.trim()) {
+          try { const parsed=JSON.parse(data.marks); if(Array.isArray(parsed)) marks=parsed; } catch {}
+        }
+        const cleanMarks=marks.flatMap(m=>m&&typeof m.label==='string'&&typeof m.position==='string'?[{label:m.label.slice(0,8),position:m.position.slice(0,8)}]:[]);
+        const nextMoves=Array.isArray(data?.next_moves)?data.next_moves.flatMap(m=>{
+          const nid=String(m?.node_id||'');
+          if(!/^[1-9]\d{0,9}$/.test(nid)||typeof m?.placement!=='string') return [];
+          return [{
+            node_id:nid,
+            placement:m.placement.slice(0,8),
+            category:String(m.category||'GOOD').slice(0,24),
+            variation_label:String(m.variation_label||'_').slice(0,8)
+          }];
+        }):[];
+        const parent=data?.parent&&/^(root|[1-9]\d{0,9})$/.test(String(data.parent.node_id||''))
+          ? {node_id:String(data.parent.node_id),placement:String(data.parent.placement||'root'),category:String(data.parent.category||'IDEAL')}
+          : null;
+        const tags=Array.isArray(data?.tags)?data.tags.flatMap(t=>typeof t==='string'?[t.slice(0,60)]:typeof t?.name==='string'?[t.name.slice(0,60)]:[]):[];
+        const seeAlso=Array.isArray(data?.see_also)?data.see_also.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0).slice(0,12):[];
+        const source=data?.joseki_source&&typeof data.joseki_source.description==='string'
+          ? {description:data.joseki_source.description.slice(0,200),url:typeof data.joseki_source.url==='string'&&data.joseki_source.url.startsWith('https://')?data.joseki_source.url:''}
+          : null;
+        return json({
+          node_id:String(data?.node_id||rawId),
+          placement:String(data?.placement||'root'),
+          play:String(data?.play||'.root'),
+          category:String(data?.category||'IDEAL'),
+          variation_label:String(data?.variation_label||'_'),
+          description:typeof data?.description==='string'?data.description:'',
+          marks:cleanMarks,
+          parent,
+          joseki_source:source,
+          tags,
+          child_count:Number(data?.child_count)||0,
+          see_also:seeAlso,
+          next_moves:nextMoves
+        },200,{'Cache-Control':'public, max-age=3600'});
+      } catch(error) {
+        if(error instanceof OgsHttpError && error.status===404) return json({error:'Joseki position not found.'},404);
+        if(error instanceof OgsHttpError && error.status===429) return json({error:'OGS rate limit reached. Wait a moment and try again.'},429);
+        return json({error:'Could not load joseki position from OGS.'},502);
+      }
+    }
 
     if(path==='/api/ogs/player') {
       const username=String(url.searchParams.get('username')||'').trim();

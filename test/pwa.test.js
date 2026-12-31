@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { build } from '../scripts/build.js';
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -50,12 +52,17 @@ test('index.html, sw.js, and build() wire up PWA assets cleanly without caching 
   assert.match(sw, /addEventListener\(['"]fetch['"]/);
   assert.match(sw, /startsWith\(['"]\/api\/['"]\)/);
 
-  await build();
-  const distManifest = JSON.parse(readFileSync(new URL('../dist/manifest.webmanifest', import.meta.url), 'utf8'));
-  const distSw = readFileSync(new URL('../dist/sw.js', import.meta.url), 'utf8');
-  assert.equal(distSw, sw);
-  for (const icon of distManifest.icons) {
-    const distIcon = readFileSync(new URL(`../dist${icon.src}`, import.meta.url));
-    assert.equal(distIcon.subarray(0, 8).equals(PNG_MAGIC), true);
+  const tmp = mkdtempSync(join(tmpdir(), 'gt-pwa-'));
+  try {
+    await build(tmp);
+    const distManifest = JSON.parse(readFileSync(join(tmp, 'manifest.webmanifest'), 'utf8'));
+    const distSw = readFileSync(join(tmp, 'sw.js'), 'utf8');
+    assert.equal(distSw, sw);
+    for (const icon of distManifest.icons) {
+      const distIcon = readFileSync(join(tmp, icon.src.replace(/^\//, '')));
+      assert.equal(distIcon.subarray(0, 8).equals(PNG_MAGIC), true);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

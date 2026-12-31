@@ -30,15 +30,21 @@ function normalizeFinding(gameId, gameMeta, match, now) {
   if (!match || !Number.isFinite(Number(match.problem_id))) return null;
   const problemId = Number(match.problem_id);
   const moveNum = Math.max(0, Number(match.move_num) || 0);
+  const validOutcomes = new Set(['PLAYED_TEXTBOOK_TRAP', 'MISSED_LOCAL', 'TENUKI_MISSED', 'PLAYED_CORRECT', 'LIVE_POSITION']);
+  const outcomeTag = validOutcomes.has(match.outcome_tag) ? match.outcome_tag : 'LIVE_POSITION';
   return {
     uid: match.uid || `${gameId}_${moveNum}_${problemId}`,
     match_uid: match.match_uid || `live_${moveNum}_${problemId}`,
-    outcome_tag: 'LIVE_POSITION',
+    outcome_tag: outcomeTag,
     problem_id: problemId,
     problem_url: match.problem_url || `https://www.101weiqi.com/q/${problemId}/`,
     move_num: moveNum,
     to_play: match.to_play === 'W' ? 'W' : 'B',
     player_color: match.player_color === 'W' ? 'W' : (match.to_play === 'W' ? 'W' : 'B'),
+    actual_move: String(match.actual_move || ''),
+    actual_pt: String(match.actual_pt || ''),
+    prev_move: String(match.prev_move || ''),
+    prev_pt: String(match.prev_pt || ''),
     near_last: Boolean(match.near_last),
     region: String(match.region || 'Board'),
     level: String(match.level || ''),
@@ -64,6 +70,7 @@ function normalizeFinding(gameId, gameMeta, match, now) {
     game_W: Array.isArray(match.game_W) ? match.game_W : [],
     game_name: String(match.game_name || gameMeta?.name || 'Practice game'),
     game_url: String(match.game_url || gameMeta?.url || ''),
+    game_date: String(match.game_date || (gameMeta?.updatedAt ? new Date(gameMeta.updatedAt).toISOString().slice(0, 10) : new Date(now).toISOString().slice(0, 10))),
     detectedAt: Number(match.detectedAt) || now,
   };
 }
@@ -79,10 +86,15 @@ export function mergeRadarFindings(existing = [], incoming = [], gameId = '', ga
     const norm = normalizeFinding(gameId, gameMeta, item, now);
     if (!norm) continue;
     const prev = byProblem.get(norm.problem_id);
+    const normClassified = norm.outcome_tag !== 'LIVE_POSITION';
+    const prevClassified = prev && prev.outcome_tag !== 'LIVE_POSITION';
     const better =
       !prev ||
-      (norm.near_last && !prev.near_last) ||
-      (norm.near_last === prev.near_last && norm.score > prev.score + 0.01);
+      (normClassified && !prevClassified) ||
+      (normClassified === prevClassified && (
+        (norm.near_last && !prev.near_last) ||
+        (norm.near_last === prev.near_last && norm.score > prev.score + 0.01)
+      ));
     if (better) {
       byProblem.set(norm.problem_id, norm);
       addedOrUpdated = true;

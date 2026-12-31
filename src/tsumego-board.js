@@ -336,6 +336,37 @@ export class TsumegoBoard {
         ctx.strokeStyle = '#c0483e';
         ctx.lineWidth = 2.2 * dpr;
         ctx.strokeRect(px - stoneR * 0.34, py - stoneR * 0.34, stoneR * 0.68, stoneR * 0.68);
+      } else if (mk.kind === 'joseki') {
+        const r = stoneR * 0.68;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fillStyle = mk.color || '#1f7a53';
+        ctx.globalAlpha = mk.alpha ?? 0.9;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = '#fffefa';
+        ctx.lineWidth = 1.6 * dpr;
+        ctx.stroke();
+        if (mk.label) {
+          ctx.fillStyle = '#fffefa';
+          ctx.font = `800 ${Math.max(9.5 * dpr, cell * 0.34)}px "Space Grotesk Variable", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(mk.label, px, py + 0.5 * dpr);
+        }
+      } else if (mk.kind === 'label') {
+        const c = st.board.get(mx, my);
+        if (c === 0) {
+          ctx.beginPath();
+          ctx.arc(px, py, stoneR * 0.52, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(232, 183, 119, 0.92)';
+          ctx.fill();
+        }
+        ctx.fillStyle = c === 1 ? '#f7f5ef' : '#2d2113';
+        ctx.font = `800 ${Math.max(10 * dpr, cell * 0.38)}px "Space Grotesk Variable", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(mk.label || '', px, py + 0.5 * dpr);
       }
       ctx.restore();
     }

@@ -1,5 +1,5 @@
 // Web Worker for scanning a user's recent OGS 19x19 games and matching live 19x19 positions against the 5,635-problem 101weiqi library
-import { GoRules } from './tsumego-engine.js';
+import { GoRules, ptToXY, xyToPt, xyToHuman, transformXY } from './tsumego-engine.js';
 import { buildProblemIndex, matchGame, matchPosition, attachRecurringCounts } from './tsumego-matcher.js';
 
 let cachedLib = null;
@@ -90,6 +90,7 @@ self.addEventListener('message', async (e) => {
       const targetRankNum = typeof msg.ranking === 'number'
         ? ogsRankingToRankNum(msg.ranking)
         : (typeof msg.targetRankNum === 'number' ? msg.targetRankNum : -8);
+      const probById = new Map(cachedLib.problems.map(p => [p.id, p]));
       const board = new GoRules(19);
       const found = [];
       let turn = 1;
@@ -114,7 +115,36 @@ self.addEventListener('message', async (e) => {
             cachedBooks,
             { targetRankNum, maxResults: 3, nearLastOnly: i + 1 > 6 },
           );
-          if (matches.length) found.push(...matches);
+          const nextMv = moves[i + 1];
+          const nx = Array.isArray(nextMv) ? Number(nextMv[0]) : -1;
+          const ny = Array.isArray(nextMv) ? Number(nextMv[1]) : -1;
+          for (const m of matches) {
+            if (nextMv) {
+              const prob = probById.get(m.problem_id);
+              const sym = m.sym || 0, dx = m.dx || 0, dy = m.dy || 0;
+              const mapPt = (pt) => {
+                const xy = ptToXY(pt);
+                if (!xy) return null;
+                const [tx, ty] = transformXY(xy[0], xy[1], sym, 19);
+                return [tx + dx, ty + dy];
+              };
+              const sol0 = ptToXY(m.sol0_pt);
+              const corrects = (prob?.correct_first || []).map(mapPt).filter(Boolean);
+              const wrongs = (prob?.wrong_first || []).map(mapPt).filter(Boolean);
+              const inList = (lst, x, y) => lst.some(([lx, ly]) => lx === x && ly === y);
+              let outcomeTag = 'TENUKI_MISSED';
+              if (nx >= 0 && inList(corrects, nx, ny)) outcomeTag = 'PLAYED_CORRECT';
+              else if (nx >= 0 && inList(wrongs, nx, ny)) outcomeTag = 'PLAYED_TEXTBOOK_TRAP';
+              else if (nx >= 0 && sol0 && Math.max(Math.abs(nx - sol0[0]), Math.abs(ny - sol0[1])) <= 4) outcomeTag = 'MISSED_LOCAL';
+              m.outcome_tag = outcomeTag;
+              m.move_num = i + 2;
+              m.actual_move = nx >= 0 ? xyToHuman(nx, ny, 19) : 'Pass';
+              m.actual_pt = nx >= 0 ? xyToPt(nx, ny) : '';
+              m.prev_move = mx >= 0 ? xyToHuman(mx, my, 19) : '';
+              m.prev_pt = mx >= 0 ? xyToPt(mx, my) : '';
+            }
+            found.push(m);
+          }
         }
       }
       self.postMessage({ type: 'scan-moves-done', requestId, gameId, matches: found });

@@ -1,6 +1,7 @@
-// GoTogether Tsumego Studio controller — OGS Game Matches, 5,635-problem 101weiqi Library, and Insights & Books
+// GoTogether Tsumego Studio controller — Top 100 Missed, OGS Game Matches, 5,635-problem 101weiqi Library, and Insights & Books
 import { TsumegoSession } from './tsumego-engine.js';
 import { TsumegoBoard } from './tsumego-board.js';
+import { createMissedLibrary, MAX_TOP_MISSED } from './tsumego-missed.js';
 import { isSoundEnabled, setSoundEnabled } from './sound.js';
 
 const PROGRESS_KEY = 'gotogether-tsumego-progress-v1';
@@ -73,11 +74,12 @@ function outcomeBadge(tag) {
   return `<span class="tsu-badge tsu-badge-rank">${escape(tag)}</span>`;
 }
 
-export function createTsumegoController({ mountEl, getSession }) {
+export function createTsumegoController({ mountEl, getSession, getHistoryGames = () => [] }) {
+  const missedLib = createMissedLibrary();
   const state = {
     mounted: false,
     active: false,
-    subtab: 'games', // 'games' | 'library' | 'insights'
+    subtab: 'games', // 'missed' | 'games' | 'library' | 'insights'
     libLoading: false,
     libError: '',
     books: [],
@@ -87,6 +89,13 @@ export function createTsumegoController({ mountEl, getSession }) {
     andataCache: new Map(),
     progress: loadProgress(),
     soundEnabled: isSoundEnabled(),
+
+    // Top 100 Most Missed tab
+    mBook: 'all',
+    mStatus: 'all',
+    mSort: 'most_missed',
+    filteredMissed: [],
+    selectedMissedPid: null,
 
     // OGS scan state
     scanUsername: localStorage.getItem(LAST_USER_KEY) || localStorage.getItem(LEGACY_LAST_USER_KEY) || '',
@@ -162,9 +171,71 @@ export function createTsumegoController({ mountEl, getSession }) {
       else state.sprint.fail++;
     }
     renderTopStats();
+    if (state.subtab === 'missed') { applyMissedFilter(); renderMissedList(); renderMissedSummary(); }
     if (state.subtab === 'games') renderGamesList();
     if (state.subtab === 'library') renderLibraryList();
     renderSprintBar();
+  }
+
+  function syncHistoryMisses() {
+    const games = getHistoryGames() || [];
+    const findings = [];
+    for (const g of games) {
+      for (const f of g.findings || []) {
+        findings.push({
+          ...f,
+          game_key: g.source === 'ogs' && g.ogsId ? `ogs:${g.ogsId}` : `local:${g.id}`,
+          game_id: g.source === 'ogs' ? g.ogsId : g.id,
+          game_name: f.game_name || g.name,
+          game_url: f.game_url || g.url || '',
+        });
+      }
+    }
+    if (findings.length) missedLib.recordMatches(findings);
+  }
+
+  function applyMissedFilter() {
+    const raw = missedLib.list(state.progress, state.mSort);
+    state.filteredMissed = raw.filter((e) => {
+      if (state.mBook !== 'all' && e.book !== state.mBook) return false;
+      const st = state.progress[String(e.problem_id)];
+      if (state.mStatus === 'unsolved' && st?.solved > 0) return false;
+      if (state.mStatus === 'review' && st?.last_result !== 'fail') return false;
+      if (state.mStatus === 'solved' && !(st?.solved > 0)) return false;
+      return true;
+    });
+  }
+
+  async function selectMissedProblem(problemId) {
+    const entry = missedLib.get(problemId);
+    if (!entry) return;
+    const prob = state.probById.get(entry.problem_id);
+    if (!prob) return;
+
+    state.liveMatch = null;
+    state.onReturnToGame = null;
+    state.selectedMissedPid = entry.problem_id;
+    state.showGameContext = false;
+    state.showActualMove = false;
+    renderMissedList();
+
+    const andata = await loadAndata(prob.book, prob.id);
+    if (state.selectedMissedPid !== entry.problem_id || state.subtab !== 'missed') return;
+
+    const ctx = entry.latest_context || null;
+    state.session = new TsumegoSession(prob, {
+      andata,
+      sym: ctx?.sym ?? 0,
+      dx: ctx?.dx ?? 0,
+      dy: ctx?.dy ?? 0,
+      colorSwapped: Boolean(ctx?.color_swapped),
+      gameContext: ctx,
+      showGameContext: state.showGameContext,
+      showActualMove: state.showActualMove,
+      soundEnabled: state.soundEnabled,
+      onFinish: recordResult,
+    });
+    renderStage();
   }
 
   async function ensureLibraryLoaded() {
@@ -193,14 +264,21 @@ export function createTsumegoController({ mountEl, getSession }) {
     // Load cached scan for current username if present
     if (state.scanUsername && !state.scanResult) {
       const cached = await loadScanCache(state.scanUsername);
-      if (cached?.matches) state.scanResult = cached;
+      if (cached?.matches) {
+        state.scanResult = cached;
+        missedLib.recordMatches(cached.matches);
+      }
     }
+    syncHistoryMisses();
 
+    applyMissedFilter();
     applyGamesFilter();
     applyLibraryFilter();
     renderAll();
 
-    if (state.subtab === 'games' && state.filteredMatches.length && !state.selectedMatchUid) {
+    if (state.subtab === 'missed' && state.filteredMissed.length && !state.selectedMissedPid) {
+      await selectMissedProblem(state.filteredMissed[0].problem_id);
+    } else if (state.subtab === 'games' && state.filteredMatches.length && !state.selectedMatchUid) {
       await selectMatch(state.filteredMatches[0].match_uid);
     } else if (state.subtab === 'library' && state.filteredProblems.length && !state.selectedProblemId) {
       await selectLibraryProblem(state.filteredProblems[0].id);
@@ -374,11 +452,15 @@ export function createTsumegoController({ mountEl, getSession }) {
         state.worker?.terminate();
         state.worker = null;
         await saveScanCache(msg.player?.username || username, msg);
+        missedLib.recordMatches(msg.matches || []);
+        applyMissedFilter();
         applyGamesFilter();
         applyLibraryFilter();
         renderAll();
         if (state.subtab === 'games' && state.filteredMatches.length) {
           await selectMatch(state.filteredMatches[0].match_uid);
+        } else if (state.subtab === 'missed' && state.filteredMissed.length) {
+          await selectMissedProblem(state.filteredMissed[0].problem_id);
         }
       } else if (msg.type === 'error') {
         state.scanning = false;
@@ -410,7 +492,15 @@ export function createTsumegoController({ mountEl, getSession }) {
     let title = '';
     const matches = state.scanResult?.matches || [];
 
-    if (mode === 'traps') {
+    if (mode === 'top_missed' || mode === 'top_missed_unsolved') {
+      const onlyUnsolved = mode === 'top_missed_unsolved';
+      title = onlyUnsolved ? 'Top 100 Missed (Unsolved)' : 'Top 100 Most Missed';
+      const ranked = missedLib.list(state.progress, onlyUnsolved ? 'unsolved' : 'most_missed');
+      const pool = onlyUnsolved
+        ? ranked.filter(e => !(state.progress[String(e.problem_id)]?.solved > 0))
+        : ranked;
+      items = pool.slice(0, MAX_TOP_MISSED).map(e => ({ problemId: e.problem_id, missedMode: true }));
+    } else if (mode === 'traps') {
       title = 'Textbook Traps Sprint';
       const seen = new Set();
       for (const m of matches) {
@@ -451,7 +541,14 @@ export function createTsumegoController({ mountEl, getSession }) {
     if (!items.length) return;
     state.sprint = { title, items, idx: 0, ok: 0, fail: 0 };
     const first = items[0];
-    if (first.matchUid) {
+    if (first.missedMode) {
+      state.subtab = 'missed';
+      state.mBook = 'all';
+      state.mStatus = 'all';
+      applyMissedFilter();
+      renderAll();
+      await selectMissedProblem(first.problemId);
+    } else if (first.matchUid) {
       state.subtab = 'games';
       state.gOutcome = 'all';
       state.gBook = 'all';
@@ -472,13 +569,20 @@ export function createTsumegoController({ mountEl, getSession }) {
     if (next < 0 || next >= state.sprint.items.length) return;
     state.sprint.idx = next;
     const item = state.sprint.items[next];
-    if (item.matchUid && state.subtab === 'games') await selectMatch(item.matchUid);
+    if (item.missedMode) await selectMissedProblem(item.problemId);
+    else if (item.matchUid && state.subtab === 'games') await selectMatch(item.matchUid);
     else await selectLibraryProblem(item.problemId);
   }
 
   async function stepList(delta) {
     if (state.sprint) return advanceSprint(delta);
-    if (state.subtab === 'games') {
+    if (state.subtab === 'missed') {
+      const idx = state.filteredMissed.findIndex(e => e.problem_id === state.selectedMissedPid);
+      const next = idx + delta;
+      if (next >= 0 && next < state.filteredMissed.length) {
+        await selectMissedProblem(state.filteredMissed[next].problem_id);
+      }
+    } else if (state.subtab === 'games') {
       const idx = state.filteredMatches.findIndex(m => m.match_uid === state.selectedMatchUid);
       const next = idx + delta;
       if (next >= 0 && next < state.filteredMatches.length) {
@@ -499,15 +603,77 @@ export function createTsumegoController({ mountEl, getSession }) {
   function renderTopStats() {
     const solvedEl = mountEl.querySelector('#tsu-solved-count');
     const reviewEl = mountEl.querySelector('#tsu-review-count');
+    const missedBadge = mountEl.querySelector('#tsu-missed-pill');
     const gamesBadge = mountEl.querySelector('#tsu-games-pill');
     const libBadge = mountEl.querySelector('#tsu-lib-pill');
     const entries = Object.values(state.progress);
     const solved = entries.filter(v => v.solved > 0).length;
     const review = entries.filter(v => v.last_result === 'fail').length;
+    const mStats = missedLib.stats(state.progress);
     if (solvedEl) solvedEl.textContent = String(solved);
     if (reviewEl) reviewEl.textContent = String(review);
+    if (missedBadge) missedBadge.textContent = String(mStats.totalProblems);
     if (gamesBadge) gamesBadge.textContent = String(state.scanResult?.matches?.length || 0);
     if (libBadge) libBadge.textContent = state.problems.length ? state.problems.length.toLocaleString() : '5,635';
+  }
+
+  function renderMissedSummary() {
+    const host = mountEl.querySelector('#tsu-missed-banner');
+    if (!host) return;
+    const st = missedLib.stats(state.progress);
+    host.innerHTML = `
+      <div class="tsu-scanner-row">
+        <div style="display:grid;gap:3px">
+          <div style="font-size:13.5px;font-weight:750;color:var(--ink)">Top ${MAX_TOP_MISSED} Most Missed Tsumego Library</div>
+          <div style="font-size:12px;color:var(--muted)">
+            ${st.totalProblems
+              ? `<strong>${st.totalProblems}</strong> / ${MAX_TOP_MISSED} tracked · <strong>${st.totalMisses}</strong> misses (${st.totalTraps} textbook traps) across <strong>${st.distinctGames}</strong> historic games · <strong>${st.solvedCount}</strong> solved`
+              : 'Automatically collects your 100 most frequently missed tsumego across scanned OGS games and game history.'}
+          </div>
+        </div>
+        <div class="tsu-scan-meta" style="gap:7px">
+          <button type="button" class="button primary" data-tsu-sprint="top_missed" ${st.totalProblems ? '' : 'disabled'}>Work on Top ${st.totalProblems || 100} Missed</button>
+          <button type="button" class="button outline" data-tsu-sprint="top_missed_unsolved" ${st.unsolvedCount ? '' : 'disabled'}>Practice Unsolved (${st.unsolvedCount})</button>
+          <button type="button" class="button outline" data-tsu-tab="games">Scan OGS Games</button>
+          ${st.totalProblems ? '<button type="button" class="button outline" data-tsu="clear-missed">Clear</button>' : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMissedList() {
+    const listEl = mountEl.querySelector('#tsu-missed-list');
+    const countEl = mountEl.querySelector('#tsu-missed-list-count');
+    if (!listEl) return;
+    if (countEl) countEl.textContent = `${state.filteredMissed.length} of ${MAX_TOP_MISSED}`;
+
+    if (!missedLib.stats(state.progress).totalProblems) {
+      listEl.innerHTML = '<div class="tsu-empty">No missed historic tsumego saved yet. Click <strong>Scan OGS Games</strong> (or scan moves in <strong>History</strong>) to build your Top 100 Most Missed library.</div>';
+      return;
+    }
+    if (!state.filteredMissed.length) {
+      listEl.innerHTML = '<div class="tsu-empty">No Top 100 Missed problems match your current filters.</div>';
+      return;
+    }
+
+    listEl.innerHTML = state.filteredMissed.map((e) => {
+      const sel = e.problem_id === state.selectedMissedPid ? ' selected' : '';
+      const st = state.progress[String(e.problem_id)];
+      const mark = st?.solved > 0 ? ' ✓' : st?.last_result === 'fail' ? ' ✗' : '';
+      const ctx = e.latest_context;
+      return `<button type="button" class="tsu-item${sel}" data-tsu-missed="${e.problem_id}">
+        <div class="tsu-item-top">
+          <span class="tsu-badge tsu-badge-rank">#${e.rank}</span>
+          <span class="tsu-badge tsu-badge-missed">Missed ×${e.miss_count}</span>
+          ${e.trap_count ? `<span class="tsu-badge tsu-badge-trap">${e.trap_count} trap${e.trap_count > 1 ? 's' : ''}</span>` : ''}
+          <span class="tsu-badge tsu-badge-rank">${escape(e.level)} · ${escape(e.qtype)}</span>
+        </div>
+        <div class="tsu-item-title">${escape(e.book_title || e.book)} · #${e.problem_id}${mark}</div>
+        <div class="tsu-item-meta">
+          ${ctx ? `<span>Latest: ${escape(ctx.game_name)} (M${ctx.move_num})</span><span>·</span><span>${escape(e.last_game_date)}</span>` : `<span>${escape(e.last_game_date)}</span>`}
+        </div>
+      </button>`;
+    }).join('');
   }
 
   function renderScanner() {
@@ -652,9 +818,11 @@ export function createTsumegoController({ mountEl, getSession }) {
     if (!stageEl) return;
 
     if (!state.session) {
-      stageEl.innerHTML = `<div class="card tsu-empty">${state.subtab === 'games'
-        ? 'Select a matched game moment on the left—or scan your OGS games above—to start solving.'
-        : 'Select a problem from the 101weiqi library on the left to start solving.'}</div>`;
+      stageEl.innerHTML = `<div class="card tsu-empty">${state.subtab === 'missed'
+        ? 'Select a problem from your Top 100 Most Missed library on the left—or click <strong>Work on Top 100 Missed</strong> above—to start practicing.'
+        : state.subtab === 'games'
+          ? 'Select a matched game moment on the left—or scan your OGS games above—to start solving.'
+          : 'Select a problem from the 101weiqi library on the left to start solving.'}</div>`;
       return;
     }
 
@@ -663,6 +831,8 @@ export function createTsumegoController({ mountEl, getSession }) {
     const book = state.bookBySlug[p.book] || {};
     const gc = s.gameContext;
     const isLive = gc?.outcome_tag === 'LIVE_POSITION';
+    const missedEntry = state.subtab === 'missed' ? missedLib.get(p.id) : null;
+    const hasBoardCtx = Boolean((gc?.game_B?.length || 0) + (gc?.game_W?.length || 0) > 0);
     const statusClass = s.status === 'ok' ? 'ok' : s.status === 'fail' ? 'fail' : s.status === 'variation' ? 'variation' : s.status === 'showing_solution' ? 'solution' : '';
     const turnColor = s.firstColor === 1 ? 'Black' : 'White';
     const gamesByPid = getMatchesByPid();
@@ -707,8 +877,8 @@ export function createTsumegoController({ mountEl, getSession }) {
         <button type="button" class="button outline" data-tsu="hint">Hint (H)</button>
         <button type="button" class="button outline" data-tsu="solution">Solution (S)</button>
         ${gc ? `
-          <button type="button" class="button outline ${state.showGameContext ? 'active-toggle' : ''}" data-tsu="toggle-game">Show Actual Game Board (G)</button>
-          ${isLive ? '' : `<button type="button" class="button outline ${state.showActualMove ? 'active-toggle' : ''}" data-tsu="toggle-actual">Mark My Game Move (M)</button>`}
+          ${hasBoardCtx ? `<button type="button" class="button outline ${state.showGameContext ? 'active-toggle' : ''}" data-tsu="toggle-game">Show Actual Game Board (G)</button>` : ''}
+          ${isLive || !gc.actual_pt ? '' : `<button type="button" class="button outline ${state.showActualMove ? 'active-toggle' : ''}" data-tsu="toggle-actual">Mark My Game Move (M)</button>`}
         ` : `
           <button type="button" class="button outline ${state.lRandomized ? 'active-toggle' : ''}" data-tsu="randomize">Randomize (F)</button>
           <button type="button" class="button outline ${state.lFullBoard ? 'active-toggle' : ''}" data-tsu="toggle-full">Full 19×19</button>
@@ -736,13 +906,21 @@ export function createTsumegoController({ mountEl, getSession }) {
             <div class="tsu-kv"><small>You Played</small><strong>${gc.player_color === 'B' ? 'Black' : 'White'} ${escape(gc.actual_move)}</strong></div>
             <div class="tsu-kv"><small>Tsumego Key</small><strong>${escape(gc.sol0_human)} (${gc.matched_stones}/${gc.problem_stones} stones)</strong></div>
           </div>
-          ${sameShapeGames.length > 1 ? `
+          ${missedEntry?.occurrence_list?.length ? `
+            <div>
+              <div style="font-size:11px;font-weight:750;color:var(--muted);margin-bottom:5px">Missed ${missedEntry.miss_count}× across historic games (${missedEntry.trap_count} textbook trap${missedEntry.trap_count === 1 ? '' : 's'}):</div>
+              <div class="tsu-recur-chips">
+                ${missedEntry.occurrence_list.slice(0, 10).map(occ => occ.game_url
+                  ? `<a class="tsu-ext-link" href="${escape(occ.game_url)}/${occ.move_num}" target="_blank" rel="noreferrer">${escape(occ.game_name)} (M${occ.move_num} · ${escape(occ.game_date)}) ↗</a>`
+                  : `<span class="tsu-badge tsu-badge-rank">${escape(occ.game_name)} (M${occ.move_num})</span>`).join('')}
+              </div>
+            </div>` : (sameShapeGames.length > 1 ? `
             <div>
               <div style="font-size:11px;font-weight:750;color:var(--muted);margin-bottom:5px">This same shape appeared in ${sameShapeGames.length} of your OGS games:</div>
               <div class="tsu-recur-chips">
                 ${sameShapeGames.slice(0, 8).map(om => `<button type="button" data-tsu-match="${escape(om.match_uid)}">${escape(om.game_name)} (M${om.move_num})</button>`).join('')}
               </div>
-            </div>` : ''}
+            </div>` : '')}
         </div>
       `) : (sameShapeGames.length ? `
         <div class="card tsu-context-card">
@@ -799,9 +977,10 @@ export function createTsumegoController({ mountEl, getSession }) {
         <div class="card tsu-kpi"><small>Library Progress</small><strong style="color:var(--accent)">${totalSolved}</strong><span>of ${state.problems.length.toLocaleString()} solved · ${dueReview} due</span></div>
       </div>
 
-      <h3 class="tsu-section-title">Quick 10-Problem Practice Sprints</h3>
+      <h3 class="tsu-section-title">Quick Practice Sprints</h3>
       <div class="tsu-sprints">
-        <button type="button" class="button primary" data-tsu-sprint="traps" ${traps ? '' : 'disabled'}>Drill Textbook Traps (${Math.min(10, traps)})</button>
+        <button type="button" class="button primary" data-tsu-sprint="top_missed" ${missedLib.stats(state.progress).totalProblems ? '' : 'disabled'}>Work on Top ${missedLib.stats(state.progress).totalProblems || 100} Missed</button>
+        <button type="button" class="button outline" data-tsu-sprint="traps" ${traps ? '' : 'disabled'}>Drill Textbook Traps (${Math.min(10, traps)})</button>
         <button type="button" class="button outline" data-tsu-sprint="recurring" ${recurring.length ? '' : 'disabled'}>Drill Recurring Blind Spots</button>
         <button type="button" class="button outline" data-tsu-sprint="sweet_spot">SDK Sweet Spot (12k–3k)</button>
         <button type="button" class="button outline" data-tsu-sprint="review" ${dueReview ? '' : 'disabled'}>Review Failed (${dueReview})</button>
@@ -890,6 +1069,7 @@ export function createTsumegoController({ mountEl, getSession }) {
         </div>
         <div class="tsu-header-right">
           <div class="tsu-subnav" role="tablist">
+            <button type="button" class="${state.subtab === 'missed' ? 'active' : ''}" data-tsu-tab="missed">Top 100 Missed <span class="tsu-pill" id="tsu-missed-pill">0</span></button>
             <button type="button" class="${state.subtab === 'games' ? 'active' : ''}" data-tsu-tab="games">From OGS Games <span class="tsu-pill" id="tsu-games-pill">0</span></button>
             <button type="button" class="${state.subtab === 'library' ? 'active' : ''}" data-tsu-tab="library">101weiqi Library <span class="tsu-pill" id="tsu-lib-pill">5,635</span></button>
             <button type="button" class="${state.subtab === 'insights' ? 'active' : ''}" data-tsu-tab="insights">Insights & Books</button>
@@ -902,7 +1082,34 @@ export function createTsumegoController({ mountEl, getSession }) {
         </div>
       </div>
 
-      ${state.subtab === 'games' ? `
+      ${state.subtab === 'missed' ? `
+        <section id="tsu-missed-banner" class="card tsu-scanner"></section>
+        <div class="tsu-split">
+          <section class="card tsu-list-card">
+            <div class="tsu-list-head">
+              <div class="tsu-list-title"><h3>Most Missed Across Games</h3><span id="tsu-missed-list-count">0 of 100</span></div>
+              <div class="tsu-filters">
+                <select id="tsu-m-status" class="tsu-select">
+                  <option value="all" ${state.mStatus === 'all' ? 'selected' : ''}>All Status</option>
+                  <option value="unsolved" ${state.mStatus === 'unsolved' ? 'selected' : ''}>Unsolved</option>
+                  <option value="review" ${state.mStatus === 'review' ? 'selected' : ''}>Due Review</option>
+                  <option value="solved" ${state.mStatus === 'solved' ? 'selected' : ''}>Solved</option>
+                </select>
+                <select id="tsu-m-book" class="tsu-select">${bookOptions}</select>
+                <select id="tsu-m-sort" class="tsu-select" style="grid-column:1/-1">
+                  <option value="most_missed" ${state.mSort === 'most_missed' ? 'selected' : ''}>Most Missed First</option>
+                  <option value="most_traps" ${state.mSort === 'most_traps' ? 'selected' : ''}>Most Textbook Traps</option>
+                  <option value="unsolved" ${state.mSort === 'unsolved' ? 'selected' : ''}>Unsolved First</option>
+                  <option value="recent" ${state.mSort === 'recent' ? 'selected' : ''}>Most Recently Missed</option>
+                  <option value="hardest" ${state.mSort === 'hardest' ? 'selected' : ''}>Hardest First</option>
+                </select>
+              </div>
+            </div>
+            <div id="tsu-missed-list" class="tsu-list-scroll"></div>
+          </section>
+          <section id="tsu-stage" class="tsu-stage"></section>
+        </div>
+      ` : state.subtab === 'games' ? `
         <section id="tsu-scanner" class="card tsu-scanner"></section>
         <div class="tsu-split">
           <section class="card tsu-list-card">
@@ -970,13 +1177,19 @@ export function createTsumegoController({ mountEl, getSession }) {
     `;
 
     // Sync book dropdown values
+    const mb = mountEl.querySelector('#tsu-m-book');
+    if (mb) mb.value = state.mBook;
     const gb = mountEl.querySelector('#tsu-g-book');
     if (gb) gb.value = state.gBook;
     const lb = mountEl.querySelector('#tsu-l-book');
     if (lb) lb.value = state.lBook;
 
     renderTopStats();
-    if (state.subtab === 'games') {
+    if (state.subtab === 'missed') {
+      renderMissedSummary();
+      renderMissedList();
+      renderStage();
+    } else if (state.subtab === 'games') {
       renderScanner();
       renderGamesList();
       renderStage();
@@ -997,8 +1210,14 @@ export function createTsumegoController({ mountEl, getSession }) {
     if (btn.dataset.tsuTab) {
       state.subtab = btn.dataset.tsuTab;
       state.sprint = null;
+      if (state.subtab === 'missed') { syncHistoryMisses(); applyMissedFilter(); }
       renderAll();
-      if (state.subtab === 'games' && state.filteredMatches.length) {
+      if (state.subtab === 'missed' && state.filteredMissed.length) {
+        const pid = state.filteredMissed.some(e => e.problem_id === state.selectedMissedPid)
+          ? state.selectedMissedPid
+          : state.filteredMissed[0].problem_id;
+        await selectMissedProblem(pid);
+      } else if (state.subtab === 'games' && state.filteredMatches.length) {
         const uid = state.filteredMatches.some(m => m.match_uid === state.selectedMatchUid)
           ? state.selectedMatchUid
           : state.filteredMatches[0].match_uid;
@@ -1012,6 +1231,11 @@ export function createTsumegoController({ mountEl, getSession }) {
       return;
     }
 
+    if (btn.dataset.tsuMissed) {
+      state.sprint = null;
+      await selectMissedProblem(Number(btn.dataset.tsuMissed));
+      return;
+    }
     if (btn.dataset.tsuMatch) {
       state.sprint = null;
       await selectMatch(btn.dataset.tsuMatch);
@@ -1058,6 +1282,16 @@ export function createTsumegoController({ mountEl, getSession }) {
     switch (btn.dataset.tsu) {
       case 'start-scan': startOgsScan(); break;
       case 'cancel-scan': cancelOgsScan(); break;
+      case 'clear-missed':
+        if (confirm('Clear your saved Top 100 Most Missed library?')) {
+          missedLib.clear();
+          state.selectedMissedPid = null;
+          state.sprint = null;
+          state.session = null;
+          applyMissedFilter();
+          renderAll();
+        }
+        break;
       case 'sound':
         state.soundEnabled = setSoundEnabled(!state.soundEnabled);
         if (state.session) state.session.soundEnabled = state.soundEnabled;
@@ -1126,7 +1360,10 @@ export function createTsumegoController({ mountEl, getSession }) {
 
   mountEl.addEventListener('change', async (e) => {
     const id = e.target.id;
-    if (id === 'tsu-g-outcome') { state.gOutcome = e.target.value; applyGamesFilter(); renderGamesList(); }
+    if (id === 'tsu-m-status') { state.mStatus = e.target.value; applyMissedFilter(); renderMissedList(); }
+    else if (id === 'tsu-m-book') { state.mBook = e.target.value; applyMissedFilter(); renderMissedList(); }
+    else if (id === 'tsu-m-sort') { state.mSort = e.target.value; applyMissedFilter(); renderMissedList(); }
+    else if (id === 'tsu-g-outcome') { state.gOutcome = e.target.value; applyGamesFilter(); renderGamesList(); }
     else if (id === 'tsu-g-book') { state.gBook = e.target.value; applyGamesFilter(); renderGamesList(); }
     else if (id === 'tsu-g-sort') { state.gSort = e.target.value; applyGamesFilter(); renderGamesList(); }
     else if (id === 'tsu-g-dedup') { state.gDedup = e.target.checked; applyGamesFilter(); renderGamesList(); }
@@ -1230,6 +1467,30 @@ export function createTsumegoController({ mountEl, getSession }) {
       });
       renderAll();
       if (state.board) setTimeout(() => state.board.draw(), 20);
+    },
+    recordHistoryMatches(matches) {
+      if (!Array.isArray(matches) || !matches.length) return;
+      missedLib.recordMatches(matches);
+      if (state.mounted) {
+        applyMissedFilter();
+        renderTopStats();
+        if (state.subtab === 'missed') {
+          renderMissedSummary();
+          renderMissedList();
+        }
+      }
+    },
+    getMissedStats() {
+      return missedLib.stats(state.progress);
+    },
+    async openTopMissed() {
+      state.subtab = 'missed';
+      state.sprint = null;
+      await this.activate();
+      syncHistoryMisses();
+      applyMissedFilter();
+      renderAll();
+      if (state.filteredMissed.length) await selectMissedProblem(state.filteredMissed[0].problem_id);
     },
     getProgress() {
       return state.progress;
