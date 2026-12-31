@@ -1055,6 +1055,57 @@
   z-index: 1;
 }
 
+.joseki-wiser-dot {
+  position: absolute;
+  width: calc(var(--unit) * 0.78);
+  height: calc(var(--unit) * 0.78);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: rgba(31, 122, 83, 0.9);
+  border: 2px solid #fffef9;
+  color: #fffef9;
+  font-size: 10px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(18, 42, 30, 0.35);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.joseki-wiser-dot.good {
+  background: rgba(43, 122, 155, 0.9);
+}
+
+.joseki-played-ring {
+  position: absolute;
+  width: calc(var(--unit) * 0.96);
+  height: calc(var(--unit) * 0.96);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2.5px dashed #c0483e;
+  box-shadow: 0 0 0 2px rgba(255, 254, 249, 0.75);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.live-pill.joseki {
+  background: #e1eff4;
+  color: #1d5b76;
+}
+
+.live-pill.mistake {
+  background: #fceceb;
+  color: #9c2f27;
+}
+
+.live-joseki-summary {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #4f5752;
+}
+
 .nav-pill {
   display: inline-flex;
   align-items: center;

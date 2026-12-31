@@ -3,6 +3,7 @@
 const HISTORY_KEY = 'gotogether-history-v1';
 const MAX_GAMES = 60;
 const MAX_FINDINGS_PER_GAME = 30;
+const MAX_JOSEKI_FINDINGS_PER_GAME = 24;
 
 function safeParse(raw) {
   try {
@@ -106,6 +107,68 @@ export function mergeRadarFindings(existing = [], incoming = [], gameId = '', ga
   return { findings: merged, changed: addedOrUpdated };
 }
 
+function normalizeJosekiFinding(gameId, gameMeta, item, now) {
+  if (!item || !item.parent_node_id || !Number.isFinite(Number(item.move_num))) return null;
+  const moveNum = Math.max(1, Number(item.move_num));
+  const cornerKey = String(item.corner_key || 'NE');
+  const parentNodeId = String(item.parent_node_id);
+  const wiser = Array.isArray(item.wiser_moves)
+    ? item.wiser_moves.flatMap(w => (w && typeof w.coord === 'string' && w.node_id) ? [{
+        coord: String(w.coord),
+        xy: Array.isArray(w.xy) && w.xy.length === 2 ? [Number(w.xy[0]), Number(w.xy[1])] : null,
+        category: String(w.category || 'IDEAL'),
+        node_id: String(w.node_id),
+        label: String(w.label || '●'),
+      }] : []).slice(0, 4)
+    : [];
+  if (!wiser.length) return null;
+  return {
+    kind: 'joseki',
+    id: String(item.id || `jos_${cornerKey}_${moveNum}_${parentNodeId}`),
+    corner: String(item.corner || 'Corner'),
+    corner_key: cornerKey,
+    move_num: moveNum,
+    player_color: item.player_color === 'W' ? 'W' : 'B',
+    played_move: String(item.played_move || ''),
+    played_xy: Array.isArray(item.played_xy) && item.played_xy.length === 2 ? [Number(item.played_xy[0]), Number(item.played_xy[1])] : null,
+    played_category: String(item.played_category || 'QUESTION'),
+    played_node_id: item.played_node_id ? String(item.played_node_id) : null,
+    parent_node_id: parentNodeId,
+    sym: Number(item.sym) || 0,
+    color_swapped: Boolean(item.color_swapped),
+    wiser_moves: wiser,
+    summary: String(item.summary || ''),
+    bbox: Array.isArray(item.bbox) && item.bbox.length === 4 ? item.bbox.map(Number) : null,
+    depth: Number(item.depth) || 0,
+    game_name: String(item.game_name || gameMeta?.name || 'Practice game'),
+    game_url: String(item.game_url || gameMeta?.url || ''),
+    detectedAt: Number(item.detectedAt) || now,
+  };
+}
+
+export function mergeJosekiFindings(existing = [], incoming = [], gameId = '', gameMeta = null, now = Date.now()) {
+  const byKey = new Map();
+  for (const item of existing) {
+    const norm = normalizeJosekiFinding(gameId, gameMeta, item, now);
+    if (norm) byKey.set(`${norm.corner_key}:${norm.move_num}`, norm);
+  }
+  let changed = false;
+  for (const item of incoming) {
+    const norm = normalizeJosekiFinding(gameId, gameMeta, item, now);
+    if (!norm) continue;
+    const k = `${norm.corner_key}:${norm.move_num}`;
+    const prev = byKey.get(k);
+    if (!prev || prev.parent_node_id !== norm.parent_node_id || prev.played_category !== norm.played_category || prev.summary !== norm.summary) {
+      byKey.set(k, norm);
+      changed = true;
+    }
+  }
+  const merged = [...byKey.values()]
+    .sort((a, b) => a.move_num - b.move_num || a.corner_key.localeCompare(b.corner_key))
+    .slice(0, MAX_JOSEKI_FINDINGS_PER_GAME);
+  return { josekiFindings: merged, changed };
+}
+
 export function formatHistoryDate(ts, now = Date.now()) {
   const time = Number(ts);
   if (!Number.isFinite(time) || time <= 0) return '';
@@ -188,7 +251,7 @@ export function createGameHistory(storage = null) {
     const moveCount = typeof snapshot.moveCount === 'number' ? snapshot.moveCount : moves.length;
 
     // Don't clutter history with empty 0-move blank games unless already tracked
-    if (!prev && moveCount === 0 && !(snapshot.findings?.length)) return null;
+    if (!prev && moveCount === 0 && !(snapshot.findings?.length) && !(snapshot.josekiFindings?.length)) return null;
 
     const record = {
       id: snapshot.id,
@@ -207,6 +270,7 @@ export function createGameHistory(storage = null) {
       startedAt: Number(snapshot.startedAt) || prev?.startedAt || now,
       updatedAt: Number(snapshot.updatedAt) || now,
       findings: prev?.findings || [],
+      josekiFindings: prev?.josekiFindings || [],
     };
 
     if (idx >= 0) items[idx] = record;
@@ -235,6 +299,26 @@ export function createGameHistory(storage = null) {
     return { game: updated, changed: true };
   }
 
+  function recordJosekiFindings(gameId, gameSnapshot, matches, now = Date.now()) {
+    if (!gameId || !Array.isArray(matches) || !matches.length) return { game: get(gameId), changed: false };
+    const base = get(gameId) || upsertGame({ ...gameSnapshot, id: gameId }, now);
+    if (!base) return { game: null, changed: false };
+    const items = [...load()];
+    const idx = items.findIndex(g => g.id === gameId);
+    if (idx < 0) return { game: null, changed: false };
+    const current = items[idx];
+    const { josekiFindings, changed } = mergeJosekiFindings(current.josekiFindings, matches, gameId, current, now);
+    if (!changed) return { game: current, changed: false };
+    const updated = {
+      ...current,
+      josekiFindings,
+      updatedAt: Math.max(current.updatedAt || 0, now),
+    };
+    items[idx] = updated;
+    persist(items);
+    return { game: updated, changed: true };
+  }
+
   function remove(id) {
     const items = load().filter(g => g.id !== id);
     persist(items);
@@ -246,15 +330,24 @@ export function createGameHistory(storage = null) {
 
   function stats() {
     const items = load();
-    let totalFindings = 0;
+    let tsumegoFindings = 0;
+    let josekiFindings = 0;
     let gamesWithFindings = 0;
     for (const g of items) {
-      const n = g.findings?.length || 0;
-      totalFindings += n;
-      if (n > 0) gamesWithFindings++;
+      const t = g.findings?.length || 0;
+      const j = g.josekiFindings?.length || 0;
+      tsumegoFindings += t;
+      josekiFindings += j;
+      if (t + j > 0) gamesWithFindings++;
     }
-    return { totalGames: items.length, gamesWithFindings, totalFindings };
+    return {
+      totalGames: items.length,
+      gamesWithFindings,
+      totalFindings: tsumegoFindings + josekiFindings,
+      tsumegoFindings,
+      josekiFindings,
+    };
   }
 
-  return { list, get, upsertGame, recordFindings, remove, clear, stats };
+  return { list, get, upsertGame, recordFindings, recordJosekiFindings, remove, clear, stats };
 }

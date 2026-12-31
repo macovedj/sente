@@ -33,6 +33,7 @@ export function createJosekiController({ mountEl }) {
     board: null,
     built: null,
     reqSeq: 0,
+    radarContext: null, // { note, returnLabel, onReturn }
   };
 
   async function fetchPosition(nodeId) {
@@ -219,6 +220,11 @@ export function createJosekiController({ mountEl }) {
 
       <div class="jos-grid">
         <section class="tsu-stage">
+          ${state.radarContext ? `
+            <div class="tsu-live-bar">
+              <span>${escape(state.radarContext.note)}</span>
+              <button type="button" class="button outline" style="min-height:30px;padding:0 10px;font-size:11.5px" data-jos="return-to-game">${escape(state.radarContext.returnLabel || '← Back to game')}</button>
+            </div>` : ''}
           <div class="card tsu-problem-head">
             <div>
               <h2>
@@ -370,6 +376,12 @@ export function createJosekiController({ mountEl }) {
         state.showNumbers = !state.showNumbers;
         renderAll();
         break;
+      case 'return-to-game': {
+        const cb = state.radarContext?.onReturn;
+        state.radarContext = null;
+        if (typeof cb === 'function') cb();
+        break;
+      }
     }
   });
 
@@ -393,6 +405,18 @@ export function createJosekiController({ mountEl }) {
         renderAll();
         if (state.board) setTimeout(() => state.board.draw(), 20);
       }
+    },
+    async openPosition(nodeId, { sym = 0, colorSwapped = false, contextNote = '', returnLabel = '← Back to game', onReturnToGame = null } = {}) {
+      state.mounted = true;
+      state.active = true;
+      state.mode = 'explore';
+      state.sym = Number(sym) || 0;
+      state.colorSwapped = Boolean(colorSwapped);
+      state.fullBoard = false;
+      state.radarContext = onReturnToGame ? { note: contextNote, returnLabel, onReturn: onReturnToGame } : null;
+      mountEl.classList.remove('tsu-hidden');
+      await loadNode(String(nodeId || 'root'), { pushTrail: false });
+      if (state.board) setTimeout(() => state.board.draw(), 20);
     },
     deactivate() {
       state.active = false;

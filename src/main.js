@@ -6,6 +6,7 @@ import { ogsRank } from './rank.js';
 import { friendCalls } from './calls.js';
 import { createTsumegoController } from './tsumego-view.js';
 import { createJosekiController } from './joseki-view.js';
+import { createJosekiFetcher, scanGameJoseki, josekiCategoryLabel } from './joseki-radar.js';
 import { playStoneSound, isSoundEnabled, setSoundEnabled, bindAudioUnlock } from './sound.js';
 import { createGameHistory, formatHistoryDate } from './history.js';
 
@@ -34,6 +35,7 @@ const gameHistory = createGameHistory();
 const state = {size:19, localMoves:[...opening], localGameId:newLocalGameId(), localStartedAt:Date.now(), review:null, online:null, session:null, notice:'', mode:'play'};
 const historyUi = {filter:'all', selectedId:null, scanningGameId:null, scanStatus:'', lastSyncSig:''};
 const match = {phase:'idle', message:'', userId:null, watcher:null};
+const fetchJosekiPosition = createJosekiFetcher();
 const liveTsumego = {
   enabled: (() => { try { return (localStorage.getItem(LIVE_TSUMEGO_KEY) ?? localStorage.getItem(LEGACY_LIVE_TSUMEGO_KEY)) !== 'off'; } catch { return true; } })(),
   worker: null,
@@ -48,6 +50,13 @@ const liveTsumego = {
   dismissed: new Set(),
   highlightId: null,
   lastAnnouncedId: null,
+  josekiRequestId: 0,
+  josekiLastKey: '',
+  josekiLoading: false,
+  josekiFindings: [],
+  josekiQueued: new Map(),
+  josekiDismissed: new Set(),
+  highlightJosekiId: null,
 };
 try {
   const stored = JSON.parse(localStorage.getItem(LOCAL_GAME_KEY) ?? localStorage.getItem(LEGACY_LOCAL_GAME_KEY));
@@ -146,6 +155,26 @@ function openMatchedTsumego(item, { from = 'play' } = {}) {
     returnLabel: from === 'history' ? '← Back to history' : '← Back to game',
   });
 }
+function openMatchedJoseki(finding, { from = 'play' } = {}) {
+  if (!finding?.parent_node_id) return;
+  state.mode = 'joseki';
+  document.querySelectorAll('.top nav button').forEach(b => {
+    b.classList.toggle('nav-active', b.dataset.action === 'joseki');
+  });
+  playView.classList.add('tsu-hidden');
+  historyView.classList.add('tsu-hidden');
+  tsumego.deactivate();
+  const who = finding.player_color === 'W' ? 'White' : 'Black';
+  const wiserText = (finding.wiser_moves || []).map(w => w.coord).join(', ');
+  const contextNote = `Move ${finding.move_num} · ${finding.corner}: ${who} played ${finding.played_move} (${josekiCategoryLabel(finding.played_category)})${wiserText ? ` — wiser joseki: ${wiserText}` : ''}`;
+  void joseki.openPosition(finding.parent_node_id, {
+    sym: finding.sym,
+    colorSwapped: finding.color_swapped,
+    contextNote,
+    returnLabel: from === 'history' ? '← Back to history' : '← Back to game',
+    onReturnToGame: () => setMode(from),
+  });
+}
 const active = () => state.online?.engine || local;
 const turnName = color => color === 2 ? 'White' : 'Black';
 const finishedLocal = () => state.localMoves.length >= 2 && state.localMoves.slice(-2).every(([x]) => x < 0);
@@ -232,6 +261,18 @@ function visibleLiveMatches() {
   }
   return { items: [], fromQueue: false };
 }
+function visibleLiveJoseki(loc) {
+  if (!liveTsumego.enabled || isFairPlayPaused()) return [];
+  const source = liveTsumego.josekiFindings.length
+    ? liveTsumego.josekiFindings
+    : (state.online?.engine && state.online.engine.phase !== 'play' ? [...liveTsumego.josekiQueued.values()] : []);
+  const active = source.filter(f => !liveTsumego.josekiDismissed.has(f.id));
+  if (!active.length) return [];
+  // Prioritize findings right around the current move; otherwise show the 2 most recent in the game
+  const near = active.filter(f => Math.abs(f.move_num - loc) <= 2);
+  const chosen = near.length ? near : active;
+  return [...chosen].sort((a, b) => b.move_num - a.move_num).slice(0, 2);
+}
 function ensureLiveTsumegoWorker() {
   if (liveTsumego.worker || typeof Worker === 'undefined') return liveTsumego.worker;
   const worker = new Worker('/src/tsumego-worker.js', { type: 'module' });
@@ -261,11 +302,15 @@ function ensureLiveTsumegoWorker() {
         updateHistoryBadge();
       }
       const after = gameHistory.get(msg.gameId);
-      const count = after?.findings?.length || 0;
+      const tCount = after?.findings?.length || 0;
+      const jCount = after?.josekiFindings?.length || 0;
       historyUi.scanningGameId = null;
-      historyUi.scanStatus = count
-        ? `Scan complete — ${count} radar ${count === 1 ? 'finding' : 'findings'} recorded.`
-        : 'Scan complete — no textbook tsumego patterns matched in this game.';
+      const parts = [];
+      if (tCount) parts.push(`${tCount} tsumego`);
+      if (jCount) parts.push(`${jCount} wiser joseki`);
+      historyUi.scanStatus = parts.length
+        ? `Scan complete — ${parts.join(' and ')} ${tCount + jCount === 1 ? 'finding' : 'findings'} recorded.`
+        : 'Scan complete — no textbook tsumego or joseki deviations matched in this game.';
       if (state.mode === 'history') renderHistory();
       return;
     }
@@ -345,9 +390,17 @@ function scheduleLiveTsumego(engine, moves, loc) {
     liveTsumego.lastKey = '';
     liveTsumego.matches = [];
     liveTsumego.queued.clear();
+    liveTsumego.josekiLastKey = '';
+    liveTsumego.josekiFindings = [];
+    liveTsumego.josekiQueued.clear();
+    liveTsumego.josekiDismissed.clear();
+    liveTsumego.highlightJosekiId = null;
     const saved = gameHistory.get(gameKey);
     if (saved?.findings?.length) {
       for (const f of saved.findings) liveTsumego.queued.set(f.problem_id, f);
+    }
+    if (saved?.josekiFindings?.length) {
+      for (const f of saved.josekiFindings) liveTsumego.josekiQueued.set(f.id, f);
     }
     liveTsumego.dismissed.clear();
     liveTsumego.highlightId = null;
@@ -359,9 +412,14 @@ function scheduleLiveTsumego(engine, moves, loc) {
     liveTsumego.highlightId = null;
     liveTsumego.loading = false;
     liveTsumego.lastKey = '';
+    liveTsumego.josekiFindings = [];
+    liveTsumego.highlightJosekiId = null;
+    liveTsumego.josekiLoading = false;
+    liveTsumego.josekiLastKey = '';
     renderLiveTsumego();
     return;
   }
+  scheduleLiveJoseki(engine, moves, loc);
   const flat = new Int8Array(361);
   let stones = 0;
   let sig = '';
@@ -409,27 +467,89 @@ function scheduleLiveTsumego(engine, moves, loc) {
   });
   renderLiveTsumego();
 }
+function scheduleLiveJoseki(engine, moves, loc) {
+  const gameKey = currentGameId();
+  const paused = isFairPlayPaused();
+  const prefix = moves.slice(0, Math.min(loc, 72));
+  const moveSig = prefix.map(m => `${m.x},${m.y}`).join(';');
+  const key = `${gameKey}:${loc}:${paused ? 'p' : 'l'}:${moveSig}`;
+  if (key === liveTsumego.josekiLastKey) return;
+  liveTsumego.josekiLastKey = key;
+
+  if (prefix.length < 2) {
+    liveTsumego.josekiFindings = [];
+    liveTsumego.josekiLoading = false;
+    liveTsumego.highlightJosekiId = null;
+    return;
+  }
+
+  const reqId = ++liveTsumego.josekiRequestId;
+  liveTsumego.josekiLoading = true;
+  const movePairs = prefix.map(m => [m.x, m.y]);
+  scanGameJoseki(movePairs, fetchJosekiPosition, { maxMove: 72 })
+    .then((found) => {
+      if (reqId !== liveTsumego.josekiRequestId || currentGameId() !== gameKey) return;
+      liveTsumego.josekiLoading = false;
+      const remote = state.online;
+      const curEngine = active();
+      const gameName = remote ? (curEngine.game_name || `OGS game #${remote.id}`) : 'Practice game';
+      const gameUrl = remote ? `${OGS}/game/${remote.id}` : '';
+      const enriched = found.map(f => ({ ...f, game_name: gameName, game_url: gameUrl }));
+      if (enriched.length) {
+        const snap = currentGameSnapshot(curEngine, history(curEngine));
+        if (snap) {
+          gameHistory.recordJosekiFindings(snap.id, snap, enriched);
+          updateHistoryBadge();
+          if (state.mode === 'history') renderHistory();
+        }
+      }
+      if (isFairPlayPaused()) {
+        liveTsumego.josekiFindings = [];
+        for (const f of enriched) liveTsumego.josekiQueued.set(f.id, f);
+      } else {
+        const hadHighlight = liveTsumego.highlightJosekiId !== null;
+        liveTsumego.josekiFindings = enriched;
+        if (hadHighlight && !enriched.some(f => f.id === liveTsumego.highlightJosekiId)) {
+          liveTsumego.highlightJosekiId = null;
+          render();
+          return;
+        }
+      }
+      renderLiveTsumego();
+    })
+    .catch(() => {
+      if (reqId !== liveTsumego.josekiRequestId) return;
+      liveTsumego.josekiLoading = false;
+      renderLiveTsumego();
+    });
+}
 function renderLiveTsumego() {
   const engine = active();
   const remote = state.online;
   const is19 = engine.width === 19 && engine.height === 19;
   const paused = isFairPlayPaused();
+  const loc = state.review ?? history(engine).length;
   const { items, fromQueue } = visibleLiveMatches();
-  const header = `<div class="card-header"><h3 id="live-tsumego-title">${icon('puzzle')} Tsumego radar</h3><button type="button" class="live-toggle${liveTsumego.enabled ? ' active' : ''}" data-action="toggle-live-tsumego" aria-pressed="${liveTsumego.enabled ? 'true' : 'false'}">${liveTsumego.enabled ? 'On' : 'Off'}</button></div>`;
+  const josekiItems = visibleLiveJoseki(loc);
+  const header = `<div class="card-header"><h3 id="live-tsumego-title">${icon('puzzle')} Tsumego &amp; Joseki radar</h3><button type="button" class="live-toggle${liveTsumego.enabled ? ' active' : ''}" data-action="toggle-live-tsumego" aria-pressed="${liveTsumego.enabled ? 'true' : 'false'}">${liveTsumego.enabled ? 'On' : 'Off'}</button></div>`;
   let body = '';
   if (!liveTsumego.enabled) {
-    body = '<p class="live-tsumego-note">Alerts off. Turn on to surface relevant 19×19 tsumego while you play.</p>';
+    body = '<p class="live-tsumego-note">Alerts off. Turn on to surface relevant 19×19 tsumego and wiser joseki while you play.</p>';
   } else if (!is19) {
-    body = '<p class="live-tsumego-note">Live tsumego matching is available on 19×19 boards.</p>';
+    body = '<p class="live-tsumego-note">Live tsumego and joseki radar is available on 19×19 boards.</p>';
   } else if (paused) {
-    const q = liveTsumego.queued.size;
-    body = `<p class="live-tsumego-note">Fair-play mode: live alerts pause during active OGS play.${q ? ` <strong>${q}</strong> relevant tsumego saved for post-game review.` : ''}</p>`;
-  } else if (liveTsumego.loading) {
+    const qt = liveTsumego.queued.size;
+    const qj = liveTsumego.josekiQueued.size;
+    const queuedParts = [];
+    if (qt) queuedParts.push(`<strong>${qt}</strong> tsumego`);
+    if (qj) queuedParts.push(`<strong>${qj}</strong> wiser joseki`);
+    body = `<p class="live-tsumego-note">Fair-play mode: live alerts pause during active OGS play.${queuedParts.length ? ` ${queuedParts.join(' &amp; ')} saved for post-game review.` : ''}</p>`;
+  } else if (liveTsumego.loading && !josekiItems.length) {
     body = '<p class="live-tsumego-note">Indexing 5,635 tsumego patterns…</p>';
-  } else if (liveTsumego.error) {
+  } else if (liveTsumego.error && !josekiItems.length) {
     body = `<p class="live-tsumego-note">${escape(liveTsumego.error)}</p>`;
-  } else if (items.length) {
-    body = `<div class="live-tsumego-list">${items.map(m => {
+  } else if (items.length || josekiItems.length) {
+    const tsumegoCards = items.map(m => {
       const highlighted = !fromQueue && liveTsumego.highlightId === m.problem_id;
       const contextPill = fromQueue
         ? `<span class="live-pill">Move ${m.move_num}</span>`
@@ -448,16 +568,40 @@ function renderLiveTsumego() {
           <button type="button" class="button primary" data-live-practice="${m.problem_id}">Practice</button>
         </div>
       </article>`;
-    }).join('')}</div>`;
+    });
+    const josekiCards = josekiItems.map(j => {
+      const highlighted = liveTsumego.highlightJosekiId === j.id;
+      const isSevere = j.played_category === 'MISTAKE' || j.played_category === 'TENUKI_MISTAKE';
+      const wiserCoords = (j.wiser_moves || []).map(w => w.coord).join(', ');
+      return `<article class="live-tsumego-item">
+        <div class="live-tsumego-top">
+          <div class="live-pills">
+            <span class="live-pill joseki">Joseki</span>
+            <span class="live-pill${j.move_num === loc ? ' hot' : ''}">Move ${j.move_num}</span>
+            <span class="live-pill ${isSevere ? 'mistake' : 'rank'}">${escape(josekiCategoryLabel(j.played_category))}</span>
+          </div>
+          <button type="button" class="icon-link live-dismiss" data-live-joseki-dismiss="${escape(j.id)}" aria-label="Dismiss joseki alert" title="Dismiss">${icon('close')}</button>
+        </div>
+        <div class="live-tsumego-title"><span class="stone ${j.player_color === 'W' ? 'white' : 'black'}"></span><strong>Wiser joseki · ${escape(j.corner)}</strong></div>
+        <div class="live-tsumego-meta">Played <b>${escape(j.played_move)}</b> · Wiser: <b>${escape(wiserCoords)}</b></div>
+        ${j.summary ? `<p class="live-joseki-summary">${escape(j.summary)}</p>` : ''}
+        <div class="live-tsumego-actions">
+          <button type="button" class="button outline${highlighted ? ' active-toggle' : ''}" data-live-joseki-highlight="${escape(j.id)}">${highlighted ? 'Hide wiser' : 'Highlight wiser'}</button>
+          <button type="button" class="button primary" data-live-joseki-open="${escape(j.id)}">Explore joseki</button>
+        </div>
+      </article>`;
+    });
+    body = `<div class="live-tsumego-list">${[...josekiCards, ...tsumegoCards].join('')}</div>`;
   } else {
-    body = `<p class="live-tsumego-note">${remote && !remote.ready ? 'Waiting for board position…' : 'Watching the board — you’ll be alerted when a textbook tsumego appears.'}</p>`;
+    body = `<p class="live-tsumego-note">${remote && !remote.ready ? 'Waiting for board position…' : 'Watching the board — you’ll be alerted when a textbook tsumego or wiser joseki appears.'}</p>`;
   }
-  const savedCount = gameHistory.get(currentGameId())?.findings?.length || 0;
+  const savedGame = gameHistory.get(currentGameId());
+  const savedCount = (savedGame?.findings?.length || 0) + (savedGame?.josekiFindings?.length || 0);
   const footer = !paused && savedCount
     ? `<button type="button" class="live-history-link" data-action="history" data-history-focus="${escape(currentGameId())}">${savedCount} radar ${savedCount === 1 ? 'finding' : 'findings'} in this game →</button>`
     : '';
   liveTsumegoPanel.innerHTML = `${header}${body}${footer}`;
-  liveTsumegoPanel.classList.toggle('has-match', items.length > 0);
+  liveTsumegoPanel.classList.toggle('has-match', items.length > 0 || josekiItems.length > 0);
 }
 function scanHistoricalGame(gameId) {
   const game = gameHistory.get(gameId);
@@ -469,7 +613,7 @@ function scanHistoricalGame(gameId) {
     return;
   }
   historyUi.scanningGameId = gameId;
-  historyUi.scanStatus = `Scanning ${game.moves.length} moves…`;
+  historyUi.scanStatus = `Scanning ${game.moves.length} moves for tsumego & wiser joseki…`;
   renderHistory();
   const reqId = ++liveTsumego.scanRequestId;
   const ranking = typeof state.session?.user?.ranking === 'number' ? state.session.user.ranking : undefined;
@@ -480,12 +624,24 @@ function scanHistoricalGame(gameId) {
     moves: game.moves,
     ranking,
   });
+  // Run Joseki Radar scan in parallel against OJE
+  scanGameJoseki(game.moves, fetchJosekiPosition, { maxMove: 72 })
+    .then((found) => {
+      const target = gameHistory.get(gameId);
+      if (target && found.length) {
+        const enriched = found.map(f => ({ ...f, game_name: target.name, game_url: target.url || '' }));
+        gameHistory.recordJosekiFindings(target.id, target, enriched);
+        updateHistoryBadge();
+        if (state.mode === 'history') renderHistory();
+      }
+    })
+    .catch(() => {});
 }
-function openHistoricalGame(gameId, { moveNum = null, highlightProblemId = null } = {}) {
+function openHistoricalGame(gameId, { moveNum = null, highlightProblemId = null, highlightJosekiId = null } = {}) {
   const game = gameHistory.get(gameId);
   if (!game) return;
   if (game.source === 'ogs' && game.ogsId) {
-    openGame(game.ogsId, { moveNum, highlightProblemId });
+    openGame(game.ogsId, { moveNum, highlightProblemId, highlightJosekiId });
     return;
   }
   leaveOnline();
@@ -504,6 +660,15 @@ function openHistoricalGame(gameId, { moveNum = null, highlightProblemId = null 
     liveTsumego.dismissed.delete(highlightProblemId);
     if (finding) liveTsumego.matches = [finding];
     liveTsumego.highlightId = highlightProblemId;
+    liveTsumego.highlightJosekiId = null;
+  }
+  if (highlightJosekiId) {
+    const jFinding = (game.josekiFindings || []).find(f => f.id === highlightJosekiId);
+    liveTsumego.gameKey = game.id;
+    liveTsumego.josekiDismissed.delete(highlightJosekiId);
+    if (jFinding) liveTsumego.josekiFindings = [jFinding];
+    liveTsumego.highlightJosekiId = highlightJosekiId;
+    liveTsumego.highlightId = null;
   }
   setMode('play');
   render();
@@ -512,7 +677,7 @@ function renderHistory() {
   const allGames = gameHistory.list();
   const stats = gameHistory.stats();
   const filtered = allGames.filter(g => {
-    if (historyUi.filter === 'findings') return (g.findings?.length || 0) > 0;
+    if (historyUi.filter === 'findings') return ((g.findings?.length || 0) + (g.josekiFindings?.length || 0)) > 0;
     if (historyUi.filter === 'local') return g.source === 'local';
     if (historyUi.filter === 'ogs') return g.source === 'ogs';
     return true;
@@ -524,15 +689,16 @@ function renderHistory() {
   const progress = tsumego.getProgress();
   const hiddenForFairPlay = isFairPlayHiddenInHistory(selected);
   const findings = selected ? [...(selected.findings || [])].sort((a, b) => a.move_num - b.move_num || b.score - a.score) : [];
+  const josekiFindings = selected ? [...(selected.josekiFindings || [])].sort((a, b) => a.move_num - b.move_num) : [];
   const scanningThis = selected && historyUi.scanningGameId === selected.id;
-  const canScan = selected && selected.size === 19 && (selected.moves?.length || 0) >= 5 && !hiddenForFairPlay;
+  const canScan = selected && selected.size === 19 && (selected.moves?.length || 0) >= 2 && !hiddenForFairPlay;
 
   historyView.innerHTML = `
     <div class="tsu-header">
       <div>
-        <div class="eyebrow"><span></span> GAME ARCHIVE · TSUMEGO RADAR</div>
+        <div class="eyebrow"><span></span> GAME ARCHIVE · TSUMEGO &amp; JOSEKI RADAR</div>
         <h1 style="font-family:'Space Grotesk Variable',sans-serif;line-height:1;font-size:clamp(38px,5vw,60px);letter-spacing:-.075em;margin:10px 0 8px">Game History<span style="color:#5e8d79">.</span></h1>
-        <p style="font-size:14px;color:var(--muted);margin:0">Review your played games and every tsumego radar finding detected in them.</p>
+        <p style="font-size:14px;color:var(--muted);margin:0">Review your played games along with tsumego radar findings and wiser joseki opportunities.</p>
       </div>
       <div class="tsu-header-right">
         <div class="tsu-stats-strip">
@@ -558,7 +724,7 @@ function renderHistory() {
         <div class="tsu-list-scroll">
           ${filtered.length ? filtered.map(g => {
             const sel = g.id === selected?.id ? ' selected' : '';
-            const fCount = g.findings?.length || 0;
+            const fCount = (g.findings?.length || 0) + (g.josekiFindings?.length || 0);
             const masked = isFairPlayHiddenInHistory(g);
             return `<button type="button" class="tsu-item${sel}" data-hist-select="${escape(g.id)}">
               <div class="tsu-item-top">
@@ -605,7 +771,7 @@ function renderHistory() {
             </div>
             <div class="hist-game-actions">
               <button type="button" class="button primary" data-hist-open="${escape(selected.id)}">Open on board</button>
-              ${canScan ? `<button type="button" class="button outline" data-hist-scan="${escape(selected.id)}" ${scanningThis ? 'disabled' : ''}>${scanningThis ? 'Scanning…' : (findings.length ? 'Rescan moves' : 'Scan moves')}</button>` : ''}
+              ${canScan ? `<button type="button" class="button outline" data-hist-scan="${escape(selected.id)}" ${scanningThis ? 'disabled' : ''}>${scanningThis ? 'Scanning…' : ((findings.length || josekiFindings.length) ? 'Rescan moves' : 'Scan moves')}</button>` : ''}
               ${selected.url ? `<a class="button outline" href="${escape(selected.url)}" target="_blank" rel="noreferrer">OGS ${icon('external')}</a>` : ''}
               <button type="button" class="button outline hist-delete" data-hist-delete="${escape(selected.id)}">Remove</button>
             </div>
@@ -651,8 +817,49 @@ function renderHistory() {
                 ${selected.size !== 19
                   ? 'Tsumego radar matches 19×19 board positions.'
                   : canScan
-                    ? 'No radar findings recorded yet for this game. Click <strong>Scan moves</strong> above to check every move against all 5,635 tsumego.'
-                    : 'Play at least 5 moves on a 19×19 board to detect tsumego radar findings.'}
+                    ? 'No tsumego findings recorded yet for this game. Click <strong>Scan moves</strong> above to check every move against all 5,635 tsumego and Joseki Explorer.'
+                    : 'Play at least 2 moves on a 19×19 board to detect tsumego &amp; joseki radar findings.'}
+              </div>
+            `}
+          </div>
+          <div class="hist-findings-section">
+            <div class="hist-findings-head">
+              <h3>${icon('book')} Wiser joseki opportunities</h3>
+              <span>${hiddenForFairPlay ? 'Paused during live OGS game' : `${josekiFindings.length} ${josekiFindings.length === 1 ? 'opportunity' : 'opportunities'}`}</span>
+            </div>
+            ${hiddenForFairPlay ? `
+              <div class="card tsu-empty">Fair-play mode: joseki opportunities for this active OGS game stay hidden until the game finishes.</div>
+            ` : josekiFindings.length ? `
+              <div class="hist-findings-grid">
+                ${josekiFindings.map(j => {
+                  const isSevere = j.played_category === 'MISTAKE' || j.played_category === 'TENUKI_MISTAKE';
+                  const wiserCoords = (j.wiser_moves || []).map(w => w.coord).join(', ');
+                  return `<article class="card hist-finding-card">
+                    <div class="live-pills">
+                      <span class="live-pill joseki">Joseki</span>
+                      <span class="live-pill hot">Move ${j.move_num}</span>
+                      <span class="live-pill ${isSevere ? 'mistake' : 'rank'}">${escape(josekiCategoryLabel(j.played_category))}</span>
+                    </div>
+                    <div class="live-tsumego-title">
+                      <span class="stone ${j.player_color === 'W' ? 'white' : 'black'}"></span>
+                      <strong>Wiser joseki · ${escape(j.corner)}</strong>
+                    </div>
+                    <div class="live-tsumego-meta">Played <b>${escape(j.played_move)}</b> · Wiser: <b>${escape(wiserCoords)}</b></div>
+                    ${j.summary ? `<p class="live-joseki-summary">${escape(j.summary)}</p>` : ''}
+                    <div class="hist-finding-actions">
+                      <button type="button" class="button outline" data-hist-joseki-move="${escape(selected.id)}" data-hist-move="${j.move_num}" data-hist-jid="${escape(j.id)}">View move ${j.move_num}</button>
+                      <button type="button" class="button primary" data-hist-joseki-open="${escape(selected.id)}" data-hist-jid="${escape(j.id)}">Explore wiser joseki</button>
+                    </div>
+                  </article>`;
+                }).join('')}
+              </div>
+            ` : `
+              <div class="card tsu-empty">
+                ${selected.size !== 19
+                  ? 'Joseki radar analyzes 19×19 corner sequences.'
+                  : canScan
+                    ? 'No suboptimal corner joseki recorded yet for this game. Click <strong>Scan moves</strong> above to analyze corner openings against OGS Joseki Explorer.'
+                    : 'Play at least 2 moves on a 19×19 board to detect wiser joseki opportunities.'}
               </div>
             `}
           </div>
@@ -701,6 +908,8 @@ function render() {
   let regionOverlay = '';
   const { items: shownLive, fromQueue: shownFromQueue } = visibleLiveMatches();
   const highlighted = !shownFromQueue && shownLive.find(m => m.problem_id === liveTsumego.highlightId);
+  const shownJoseki = visibleLiveJoseki(loc);
+  const highlightedJoseki = shownJoseki.find(j => j.id === liveTsumego.highlightJosekiId);
   if (live && highlighted?.bbox && w === 19 && h === 19) {
     const [bx1, by1, bx2, by2] = highlighted.bbox;
     const left = Math.max(1, x0 + (bx1 - 0.55) * unit);
@@ -708,6 +917,26 @@ function render() {
     const right = Math.min(99, x0 + (bx2 + 0.55) * unit);
     const bottom = Math.min(99, y0 + (by2 + 0.55) * unit);
     regionOverlay = `<div class="tsumego-region" aria-hidden="true" style="left:${left}%;top:${top}%;width:${right - left}%;height:${bottom - top}%"></div>`;
+  } else if (live && highlightedJoseki && w === 19 && h === 19) {
+    if (highlightedJoseki.bbox) {
+      const [bx1, by1, bx2, by2] = highlightedJoseki.bbox;
+      const left = Math.max(1, x0 + (bx1 - 0.55) * unit);
+      const top = Math.max(1, y0 + (by1 - 0.55) * unit);
+      const right = Math.min(99, x0 + (bx2 + 0.55) * unit);
+      const bottom = Math.min(99, y0 + (by2 + 0.55) * unit);
+      regionOverlay += `<div class="tsumego-region" aria-hidden="true" style="left:${left}%;top:${top}%;width:${right - left}%;height:${bottom - top}%"></div>`;
+    }
+    if (Array.isArray(highlightedJoseki.played_xy) && highlightedJoseki.played_xy.length === 2) {
+      const [px, py] = highlightedJoseki.played_xy;
+      regionOverlay += `<div class="joseki-played-ring" aria-hidden="true" style="${attr(x0 + px * unit, y0 + py * unit)}"></div>`;
+    }
+    (highlightedJoseki.wiser_moves || []).forEach((wm, idx) => {
+      if (!Array.isArray(wm.xy) || wm.xy.length !== 2) return;
+      const [wx, wy] = wm.xy;
+      const cls = wm.category === 'GOOD' ? ' good' : '';
+      const lbl = wm.label && wm.label !== '●' && wm.label !== '○' ? wm.label : String(idx + 1);
+      regionOverlay += `<div class="joseki-wiser-dot${cls}" aria-hidden="true" style="${attr(x0 + wx * unit, y0 + wy * unit)}">${escape(lbl)}</div>`;
+    });
   }
   board.innerHTML = `<div class="wood ${engine.player===2?'white-turn':''}" style="--unit:${unit}%"><svg class="grid" viewBox="0 0 100 100" aria-hidden="true">${field}</svg><div class="coordinates" aria-hidden="true">${labels}</div>${regionOverlay}${points}${live?'':`<div class="board-overlay">${escape(remote.message || 'Loading OGS game…')}</div>`}</div>`;
   document.querySelector('#board-meta').textContent = `${w} × ${h} BOARD · ${String(engine.rules || 'japanese').toUpperCase()} RULES`;
@@ -1085,6 +1314,14 @@ function openGame(id, pendingReview = null) {
           const finding = (saved?.findings || []).find(f => f.problem_id === pr.highlightProblemId);
           if (finding) liveTsumego.matches = [finding];
           liveTsumego.highlightId = pr.highlightProblemId;
+          liveTsumego.highlightJosekiId = null;
+        }
+        if (pr.highlightJosekiId) {
+          const saved = gameHistory.get(`ogs:${remote.id}`);
+          const jFinding = (saved?.josekiFindings || []).find(f => f.id === pr.highlightJosekiId);
+          if (jFinding) liveTsumego.josekiFindings = [jFinding];
+          liveTsumego.highlightJosekiId = pr.highlightJosekiId;
+          liveTsumego.highlightId = null;
         }
       } else {
         state.review = null;
@@ -1253,9 +1490,24 @@ app.addEventListener('click',async e=>{
     if (finding) openMatchedTsumego(finding, { from: 'history' });
     return;
   }
+  if(el.dataset.histJosekiMove) {
+    openHistoricalGame(el.dataset.histJosekiMove, {
+      moveNum: Number(el.dataset.histMove),
+      highlightJosekiId: el.dataset.histJid || null,
+    });
+    return;
+  }
+  if(el.dataset.histJosekiOpen) {
+    const game = gameHistory.get(el.dataset.histJosekiOpen);
+    const jid = el.dataset.histJid;
+    const jFinding = (game?.josekiFindings || []).find(f => f.id === jid);
+    if (jFinding) openMatchedJoseki(jFinding, { from: 'history' });
+    return;
+  }
   if(el.dataset.liveHighlight) {
     const pid = Number(el.dataset.liveHighlight);
     liveTsumego.highlightId = liveTsumego.highlightId === pid ? null : pid;
+    if (liveTsumego.highlightId !== null) liveTsumego.highlightJosekiId = null;
     render();
     return;
   }
@@ -1273,6 +1525,27 @@ app.addEventListener('click',async e=>{
     if (item) openMatchedTsumego(item, { from: 'play' });
     return;
   }
+  if(el.dataset.liveJosekiHighlight) {
+    const jid = el.dataset.liveJosekiHighlight;
+    liveTsumego.highlightJosekiId = liveTsumego.highlightJosekiId === jid ? null : jid;
+    if (liveTsumego.highlightJosekiId !== null) liveTsumego.highlightId = null;
+    render();
+    return;
+  }
+  if(el.dataset.liveJosekiDismiss) {
+    const jid = el.dataset.liveJosekiDismiss;
+    liveTsumego.josekiDismissed.add(jid);
+    if (liveTsumego.highlightJosekiId === jid) { liveTsumego.highlightJosekiId = null; render(); }
+    else renderLiveTsumego();
+    return;
+  }
+  if(el.dataset.liveJosekiOpen) {
+    const jid = el.dataset.liveJosekiOpen;
+    const loc = state.review ?? history(active()).length;
+    const jFinding = visibleLiveJoseki(loc).find(f => f.id === jid);
+    if (jFinding) openMatchedJoseki(jFinding, { from: 'play' });
+    return;
+  }
   const max=history(active()).length, n=state.review??max;
   switch(el.dataset.action) {
     case 'toggle-sound': {
@@ -1285,7 +1558,15 @@ app.addEventListener('click',async e=>{
       liveTsumego.enabled = !liveTsumego.enabled;
       try { localStorage.setItem(LIVE_TSUMEGO_KEY, liveTsumego.enabled ? 'on' : 'off'); } catch {}
       liveTsumego.lastKey = '';
-      if (!liveTsumego.enabled) { liveTsumego.matches = []; liveTsumego.highlightId = null; liveTsumego.loading = false; }
+      liveTsumego.josekiLastKey = '';
+      if (!liveTsumego.enabled) {
+        liveTsumego.matches = [];
+        liveTsumego.highlightId = null;
+        liveTsumego.loading = false;
+        liveTsumego.josekiFindings = [];
+        liveTsumego.highlightJosekiId = null;
+        liveTsumego.josekiLoading = false;
+      }
       render();
       break;
     case 'local': setMode('play'); leaveOnline(); setMode('play'); break;

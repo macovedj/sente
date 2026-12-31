@@ -145,12 +145,35 @@ test('recordFindings merges radar findings, deduplicates per problem_id, and upd
   ], 2300);
   assert.equal(r3.changed, false);
 
-  assert.deepEqual(h.stats(), { totalGames: 1, gamesWithFindings: 1, totalFindings: 2 });
+  assert.deepEqual(h.stats(), { totalGames: 1, gamesWithFindings: 1, totalFindings: 2, tsumegoFindings: 2, josekiFindings: 0 });
+
+  // Record a wiser joseki finding on the same game
+  const rj = h.recordJosekiFindings('local:g1', snap, [
+    {
+      id: 'jos_NE_3_15467',
+      corner: 'Top-Right',
+      corner_key: 'NE',
+      move_num: 3,
+      player_color: 'B',
+      played_move: 'R15',
+      played_xy: [16, 4],
+      played_category: 'MISTAKE',
+      parent_node_id: '15467',
+      sym: 0,
+      color_swapped: false,
+      wiser_moves: [{ coord: 'O17', xy: [13, 2], category: 'IDEAL', node_id: '15500', label: '1' }],
+      summary: 'Overplay in the corner.',
+      bbox: [12, 0, 18, 6],
+    },
+  ], 2400);
+  assert.equal(rj.changed, true);
+  assert.equal(rj.game.josekiFindings.length, 1);
+  assert.deepEqual(h.stats(), { totalGames: 1, gamesWithFindings: 1, totalFindings: 3, tsumegoFindings: 2, josekiFindings: 1 });
 
   // Remove game clears it from storage
   h.remove('local:g1');
   assert.equal(h.list().length, 0);
-  assert.deepEqual(h.stats(), { totalGames: 0, gamesWithFindings: 0, totalFindings: 0 });
+  assert.deepEqual(h.stats(), { totalGames: 0, gamesWithFindings: 0, totalFindings: 0, tsumegoFindings: 0, josekiFindings: 0 });
 });
 
 test('mergeRadarFindings and formatHistoryDate handle edge cases cleanly', () => {
