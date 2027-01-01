@@ -52,6 +52,17 @@
 .practice-sizes{display:inline-flex;gap:3px;margin-right:4px}
 .practice-size-btn{border:1px solid var(--line);background:#f7f6f1;color:var(--muted);border-radius:5px;padding:3px 6px;font-size:10px;font-weight:750}
 .practice-size-btn:hover,.practice-size-btn.active{border-color:#9ec0ae;background:#e4efe8;color:var(--accent)}
+.confirm-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:12px;padding:10px 14px;border-radius:11px;background:#eef5f0;border:1.5px solid #254f4a;box-shadow:0 6px 18px rgba(37,79,74,.14)}
+.confirm-bar[hidden]{display:none}
+.confirm-label{display:inline-flex;align-items:center;gap:8px;font-size:13.5px;font-weight:650;color:var(--ink)}
+.confirm-label .stone{width:16px;height:16px}
+.confirm-actions{display:flex;gap:8px;flex:1;justify-content:flex-end}
+.confirm-actions .button{min-height:44px;padding:0 16px}
+.confirm-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:var(--paper);font-size:12px;font-weight:650;color:var(--ink)}
+.confirm-toggle-row small{color:var(--muted);font-weight:500}
+.point.pending{opacity:.82 !important;z-index:2}
+.point.pending.black{background:radial-gradient(circle at 33% 27%,#555659,#242629 48%,#111214 83%);box-shadow:0 0 0 2.5px #254f4a,0 0 0 5px rgba(255,254,250,.75)}
+.point.pending.white{background:radial-gradient(circle at 33% 24%,#fff,#faf8ef 44%,#ddd8c9 84%);box-shadow:0 0 0 2.5px #254f4a,0 0 0 5px rgba(255,254,250,.75)}
 .sound-toggle{width:28px;color:var(--accent)}
 .sound-toggle.muted{color:var(--muted);opacity:.72}
 .sound-toggle svg{width:16px;height:16px}

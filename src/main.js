@@ -8,6 +8,7 @@ import { createTsumegoController } from './tsumego-view.js';
 import { createJosekiController } from './joseki-view.js';
 import { createReviewController } from './review-view.js';
 import { buildSgfFromMoves, shouldPromptPostGameReview } from './postgame.js';
+import { loadConfirmMovePref, saveConfirmMovePref, resolveBoardTap } from './confirm-move.js';
 import { createJosekiFetcher, scanGameJoseki, josekiCategoryLabel } from './joseki-radar.js';
 import { playStoneSound, isSoundEnabled, setSoundEnabled, bindAudioUnlock } from './sound.js';
 import { createGameHistory, formatHistoryDate } from './history.js';
@@ -35,7 +36,13 @@ const LEGACY_LOCAL_GAME_KEY = 'sente-local';
 const newLocalGameId = () => `local:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 const gameHistory = createGameHistory();
 const promptedReviews = new Set();
-const state = {size:19, localMoves:[...opening], localGameId:newLocalGameId(), localStartedAt:Date.now(), review:null, online:null, session:null, notice:'', mode:'play'};
+const detectCoarsePointer = () => Boolean(typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || window.innerWidth <= 820));
+const state = {
+  size:19, localMoves:[...opening], localGameId:newLocalGameId(), localStartedAt:Date.now(),
+  review:null, online:null, session:null, notice:'', mode:'play',
+  confirmMove: loadConfirmMovePref({ coarsePointer: detectCoarsePointer(), narrowViewport: typeof window !== 'undefined' && window.innerWidth <= 820 }),
+  pendingMove: null,
+};
 const historyUi = {filter:'all', selectedId:null, scanningGameId:null, scanStatus:'', lastSyncSig:''};
 const match = {phase:'idle', message:'', userId:null, watcher:null};
 const fetchJosekiPosition = createJosekiFetcher();
@@ -79,7 +86,7 @@ app.innerHTML = `<header class="top"><div class="top-inner">
   <button class="button outline connect" data-action="online">${icon('globe')} <span id="account-label">Connect OGS</span></button>
 </div></header>
 <main class="layout"><div id="play-view"><div class="intro"><div><div class="eyebrow"><span></span> PLAY &amp; STUDY TOGETHER</div><h1>Play Go<span>.</span></h1><p>Play together locally or on OGS, with friends and live tsumego.</p></div><div class="intro-actions"><button id="install-app" class="button outline" data-action="install-app" hidden>Install app</button><button class="button outline" data-action="friends">Play a friend</button><button class="button primary find-match-hero" data-action="online">${icon('globe')} Find a match</button></div></div>
-<div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" aria-label="Game information"><div class="sidebar" id="sidebar"></div><section id="live-tsumego" class="card live-tsumego" aria-labelledby="live-tsumego-title"></section><section id="game-chat" class="card" aria-labelledby="game-chat-title" hidden><h3 id="game-chat-title">Game chat</h3><div class="chat-log" role="log" aria-label="Game messages" tabindex="0"></div><p class="chat-empty">No messages yet.</p><form id="send-chat"><label class="sr-only" for="chat-draft">Message to your opponent</label><div class="inline"><input id="chat-draft" name="message" maxlength="${maxChatLength}" placeholder="Write a message…" autocomplete="off" required><button class="button primary" type="submit">Send</button></div></form><p class="chat-status" role="status"></p></section></aside></div></div><div id="history-view" class="tsu-hidden"></div><div id="tsumego-view" class="tsu-hidden"></div><div id="joseki-view" class="tsu-hidden"></div><div id="review-view" class="tsu-hidden"></div>
+<div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div id="confirm-bar" class="confirm-bar" hidden></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" aria-label="Game information"><div class="sidebar" id="sidebar"></div><section id="live-tsumego" class="card live-tsumego" aria-labelledby="live-tsumego-title"></section><section id="game-chat" class="card" aria-labelledby="game-chat-title" hidden><h3 id="game-chat-title">Game chat</h3><div class="chat-log" role="log" aria-label="Game messages" tabindex="0"></div><p class="chat-empty">No messages yet.</p><form id="send-chat"><label class="sr-only" for="chat-draft">Message to your opponent</label><div class="inline"><input id="chat-draft" name="message" maxlength="${maxChatLength}" placeholder="Write a message…" autocomplete="off" required><button class="button primary" type="submit">Send</button></div></form><p class="chat-status" role="status"></p></section></aside></div></div><div id="history-view" class="tsu-hidden"></div><div id="tsumego-view" class="tsu-hidden"></div><div id="joseki-view" class="tsu-hidden"></div><div id="review-view" class="tsu-hidden"></div>
 <footer><span>GOTOGETHER <b>·</b> GO / BADUK / WEIQI</span><a href="${OGS}" target="_blank" rel="noreferrer">Online Go Server ${icon('external')}</a></footer></main>
 <section id="friend-call" class="card" aria-labelledby="call-title" hidden><h2 id="call-title">Friend call</h2><p data-call-status role="status"></p><div class="call-videos"><video data-call-remote autoplay playsinline hidden></video><video data-call-local autoplay playsinline muted hidden></video><audio data-call-audio autoplay></audio></div><div class="match-submit"><button class="button primary" data-call-action="accept" hidden>Accept</button><button class="button outline" data-call-action="mute" hidden>Mute</button><button class="button outline" data-call-action="end">Hang up</button></div></section>
 <dialog id="dialog"><div id="dialog-body"></div></dialog><div id="announcement" class="sr-only" role="status"></div>`;
@@ -95,6 +102,7 @@ const chatLog = chatPanel.querySelector('.chat-log');
 const chatDraft = chatPanel.querySelector('#chat-draft');
 const chatSend = chatPanel.querySelector('button');
 const board = document.querySelector('#board');
+const confirmBar = document.querySelector('#confirm-bar');
 const label = document.querySelector('#account-label');
 const installBtn = document.querySelector('#install-app');
 let deferredInstallPrompt = null;
@@ -896,6 +904,11 @@ function render() {
   const loc = state.review ?? moves.length;
   engine.jumpToOfficialMoveNumber(loc);
   const allow = canMove();
+  if (!allow || !state.confirmMove) state.pendingMove = null;
+  if (state.pendingMove) {
+    const [px, py] = state.pendingMove;
+    if (px < 0 || py < 0 || px >= w || py >= h || engine.board[py][px]) state.pendingMove = null;
+  }
   const current = moves[loc - 1];
   const size = Math.max(w,h);
   const unit = 100 / (size + 1.8), x0 = (100 - (w-1)*unit)/2, y0 = (100 - (h-1)*unit)/2;
@@ -919,7 +932,9 @@ function render() {
   for (let y=0;y<h;y++) for (const x of [x0*.43,100-x0*.43]) labels += `<span style="${attr(x,y0+y*unit)}">${h-y}</span>`;
   if (live) for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
     const stone = engine.board[y][x]; const last = current?.x===x && current?.y===y;
-    points += `<button class="point${stone ? ` stone ${stone===1?'black':'white'}` : ' empty'}${last?' latest':''}" type="button" data-point="${x},${y}" tabindex="${x===Math.floor(w/2)&&y===Math.floor(h/2)?0:-1}" ${allow&&!stone?'':'aria-disabled="true"'} style="${attr(x0+x*unit,y0+y*unit)}" aria-label="${coordinate(x,y,h)}${stone ? `, ${turnName(stone)} stone` : ''}"></button>`;
+    const isPending = Boolean(allow && !stone && state.pendingMove && state.pendingMove[0] === x && state.pendingMove[1] === y);
+    const pendingCls = isPending ? ` pending ${engine.player===2?'white':'black'}` : '';
+    points += `<button class="point${stone ? ` stone ${stone===1?'black':'white'}` : ` empty${pendingCls}`}${last?' latest':''}" type="button" data-point="${x},${y}" tabindex="${x===Math.floor(w/2)&&y===Math.floor(h/2)?0:-1}" ${allow&&!stone?'':'aria-disabled="true"'} style="${attr(x0+x*unit,y0+y*unit)}" aria-label="${coordinate(x,y,h)}${stone ? `, ${turnName(stone)} stone` : isPending ? ', selected move to confirm' : ''}"></button>`;
   }
   let regionOverlay = '';
   const { items: shownLive, fromQueue: shownFromQueue } = visibleLiveMatches();
@@ -955,8 +970,18 @@ function render() {
     });
   }
   board.innerHTML = `<div class="wood ${engine.player===2?'white-turn':''}" style="--unit:${unit}%"><svg class="grid" viewBox="0 0 100 100" aria-hidden="true">${field}</svg><div class="coordinates" aria-hidden="true">${labels}</div>${regionOverlay}${points}${live?'':`<div class="board-overlay">${escape(remote.message || 'Loading OGS game…')}</div>`}</div>`;
+  if (confirmBar) {
+    if (allow && state.pendingMove) {
+      const coord = coordinate(state.pendingMove[0], state.pendingMove[1], h);
+      confirmBar.hidden = false;
+      confirmBar.innerHTML = `<span class="confirm-label"><i class="stone ${engine.player===2?'white':'black'}"></i> Play at <strong>${escape(coord)}</strong>?</span><div class="confirm-actions"><button type="button" class="button outline" data-action="cancel-move">Cancel</button><button type="button" class="button primary" data-action="confirm-move">Confirm move (${escape(coord)})</button></div>`;
+    } else {
+      confirmBar.hidden = true;
+      confirmBar.innerHTML = '';
+    }
+  }
   document.querySelector('#board-meta').textContent = `${w} × ${h} BOARD · ${String(engine.rules || 'japanese').toUpperCase()} RULES`;
-  document.querySelector('#board-hint').textContent = state.review !== null ? 'Reviewing game history' : allow ? 'Click an intersection to place a stone' : remote ? 'Moves are synchronized with OGS' : 'Start a new game to play again';
+  document.querySelector('#board-hint').textContent = state.review !== null ? 'Reviewing game history' : allow ? (state.confirmMove ? (state.pendingMove ? `Tap ${coordinate(state.pendingMove[0], state.pendingMove[1], h)} again or Confirm move` : 'Tap an intersection to preview, then confirm') : 'Click an intersection to place a stone') : remote ? 'Moves are synchronized with OGS' : 'Start a new game to play again';
   const score = engine.computeScore(true);
   const playerDetails = color => {
     const player=remote?.engine?.players?.[color];
@@ -975,7 +1000,9 @@ function render() {
   const localSizePicker = !remote ? `<div class="practice-sizes" role="group" aria-label="Reset practice board size">${[9,13,19].map(n=>`<button type="button" class="practice-size-btn${state.size===n?' active':''}" data-size="${n}" title="Start fresh ${n}×${n} practice board">${n}×${n}</button>`).join('')}</div>` : '';
   sidebar.innerHTML = `${!remote ? findMatchCard : ''}<section class="card match"><div class="match-top"><span class="tag"><i></i>${remote?'ONLINE GO SERVER':'PRACTICE BOARD'}</span><span class="match-top-actions">${localSizePicker}<button type="button" class="icon-link sound-toggle${soundOn?'':' muted'}" data-action="toggle-sound" aria-pressed="${soundOn?'true':'false'}" title="${soundOn?'Mute stone sounds':'Enable stone sounds'}" aria-label="${soundOn?'Mute stone sounds':'Enable stone sounds'}">${icon(soundOn?'volume':'mute')}</button>${remote?`<a class="icon-link" href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer" aria-label="Open game on OGS">${icon('external')}</a>`:''}</span></div><h2>${escape(heading)}</h2><div class="match-meta">${w} × ${h} <b>·</b> ${escape(engine.rules || 'japanese')} rules <b>·</b> ${engine.komi} komi</div><div class="players">${playerRow(1,black,score.black.prisoners)}${playerRow(2,white,score.white.prisoners)}</div><div class="turn"><span class="stone ${engine.player===2?'white':'black'}"></span> ${escape(status)}${remote&&(!remote.ready||engine.phase==='stone removal')?`<a href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer">Open on OGS ${icon('external')}</a>`:''}</div>${canReviewNow?`<button type="button" class="button primary" style="width:100%;margin-top:10px" data-action="review-current-game">${icon('layers')} Review this game</button>`:''}</section>
   <section class="card moves"><div class="card-header"><h3>${icon('layers')} Move history</h3><span>${moves.length} ${moves.length===1?'move':'moves'}</span></div><div class="move-list">${moves.length ? moves.slice(-8).map(m=>`<button data-move="${m.number}" class="${m.number===loc?'selected':''}" title="Review move ${m.number}"><span>${m.number}</span><i class="stone ${m.color===2?'white':'black'}"></i><b>${coordinate(m.x,m.y,h)}</b></button>`).join('') : '<p>No moves yet.</p>'}</div><div class="move-controls">${button('first','first','First move',loc>0)}${button('prev','left','Previous move',loc>0)}${button('next','right','Next move',loc<moves.length)}${button('last','last','Latest move',loc<moves.length)}</div></section>
-  <div class="actions">${remote?button('resign','flag','Resign',isPlayer()&&remote.ready&&!remote.pending&&engine.phase==='play','button outline'):button('undo','undo','Undo',moves.length>0&&state.review===null,'button outline')}${button('pass','skip','Pass',allow,'button outline')}</div><div class="notice" role="status">${escape(state.notice)}</div>
+  <div class="actions">${remote?button('resign','flag','Resign',isPlayer()&&remote.ready&&!remote.pending&&engine.phase==='play','button outline'):button('undo','undo','Undo',moves.length>0&&state.review===null,'button outline')}${button('pass','skip','Pass',allow,'button outline')}</div>
+  <div class="confirm-toggle-row"><span>Confirm move <small>(prevents misclicks)</small></span><button type="button" class="live-toggle${state.confirmMove?' active':''}" data-action="toggle-confirm-move" aria-pressed="${state.confirmMove?'true':'false'}">${state.confirmMove?'On':'Off'}</button></div>
+  <div class="notice" role="status">${escape(state.notice)}</div>
   ${remote ? findMatchCard : ''}`;
   updateMatchPanel();
   renderClocks();
@@ -1056,6 +1083,7 @@ function notice(text) { state.notice = text; render(); }
 function leaveOnline() {
   const remote=state.online;
   state.online=null;
+  state.pendingMove=null;
   clearInterval(remote?.clockTimer);
   clearTimeout(remote?.chatPending?.timer);
   chatDraft.value='';
@@ -1455,6 +1483,7 @@ function openGame(id, pendingReview = null) {
 }
 function submit(x,y) {
   if(!canMove()) return;
+  state.pendingMove = null;
   if(!state.online) {
     try {
       const wasFinished = finishedLocal();
@@ -1502,7 +1531,26 @@ function sendMove(remote, command, fields={}) {
     if(error && stillPending()) { clearTimeout(timer); remote.pending=false; notice(error.message || 'OGS rejected the request.'); }
   });
 }
-function review(n) { const max=history(active()).length; state.review=n>=max?null:Math.max(0,n); render(); }
+function handleBoardPoint(x, y) {
+  if (!canMove()) return;
+  const decision = resolveBoardTap({
+    enabled: state.confirmMove,
+    pendingMove: state.pendingMove,
+    xy: [x, y],
+  });
+  if (decision.action === 'submit') {
+    submit(x, y);
+    return;
+  }
+  if (decision.action === 'stage') {
+    const engine = active();
+    if (engine.board[y]?.[x]) return;
+    state.pendingMove = [x, y];
+    state.notice = '';
+    render();
+  }
+}
+function review(n) { state.pendingMove = null; const max=history(active()).length; state.review=n>=max?null:Math.max(0,n); render(); }
 app.addEventListener('change',e=>{
   if(e.target.form?.id==='find-match' && ['mode','speed','size','sizes'].includes(e.target.name)) refreshMatchFields(e.target.form);
 });
@@ -1534,7 +1582,7 @@ app.addEventListener('submit',e=>{
 app.addEventListener('click',async e=>{
   const el=e.target.closest('button'); if(!el) return;
   if(el.dataset.point && el.getAttribute('aria-disabled')!=='true') {
-    const p=el.dataset.point; submit(...p.split(',').map(Number));
+    const p=el.dataset.point; handleBoardPoint(...p.split(',').map(Number));
     if(e.detail===0) board.querySelector(`[data-point="${p}"]`)?.focus();
   }
   if(el.dataset.move) review(Number(el.dataset.move));
@@ -1670,6 +1718,21 @@ app.addEventListener('click',async e=>{
       render();
       break;
     }
+    case 'toggle-confirm-move':
+      state.confirmMove = saveConfirmMovePref(!state.confirmMove);
+      if (!state.confirmMove) state.pendingMove = null;
+      render();
+      break;
+    case 'confirm-move':
+      if (state.pendingMove) {
+        const [px, py] = state.pendingMove;
+        submit(px, py);
+      }
+      break;
+    case 'cancel-move':
+      state.pendingMove = null;
+      render();
+      break;
     case 'toggle-live-tsumego':
       liveTsumego.enabled = !liveTsumego.enabled;
       try { localStorage.setItem(LIVE_TSUMEGO_KEY, liveTsumego.enabled ? 'on' : 'off'); } catch {}
@@ -1735,7 +1798,7 @@ app.addEventListener('click',async e=>{
     case 'prev': review(n-1); break;
     case 'next': review(n+1); break;
     case 'last': review(max); break;
-    case 'undo': state.localMoves.pop(); local=localPosition(state.size,state.localMoves);save();notice(''); break;
+    case 'undo': state.pendingMove = null; state.localMoves.pop(); local=localPosition(state.size,state.localMoves);save();notice(''); break;
     case 'pass': submit(-1,-1); break;
     case 'resign': if(state.online&&isPlayer()&&confirm('Resign this OGS game?')) sendMove(state.online,'game/resign'); break;
     case 'logout': try { await calls.hangUp(); await api('/api/ogs/logout',{method:'POST'});calls.setAccount(null);state.session=null;resetMatch();label.textContent='Connect OGS';leaveOnline();onlineDialog(); } catch(error) { modal('Play on OGS',`<p>${escape(error.message)}</p>`); } break;
@@ -1746,6 +1809,19 @@ board.addEventListener('keydown',e=>{
   if(!pt||!dir) return; e.preventDefault();
   const [x,y]=pt.split(',').map(Number); const next=board.querySelector(`[data-point="${x+dir[0]},${y+dir[1]}"]`);
   if(next){e.target.tabIndex=-1;next.tabIndex=0;next.focus();}
+});
+document.addEventListener('keydown', e => {
+  if (state.mode !== 'play' || !state.pendingMove || dialog.open) return;
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target?.tagName)) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    state.pendingMove = null;
+    render();
+  } else if (e.key === 'Enter' && !e.target?.closest('button')) {
+    e.preventDefault();
+    const [px, py] = state.pendingMove;
+    submit(px, py);
+  }
 });
 render();
 updateHistoryBadge();
