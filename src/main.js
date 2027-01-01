@@ -7,6 +7,7 @@ import { friendCalls } from './calls.js';
 import { createTsumegoController } from './tsumego-view.js';
 import { createJosekiController } from './joseki-view.js';
 import { createReviewController } from './review-view.js';
+import { buildSgfFromMoves, shouldPromptPostGameReview } from './postgame.js';
 import { createJosekiFetcher, scanGameJoseki, josekiCategoryLabel } from './joseki-radar.js';
 import { playStoneSound, isSoundEnabled, setSoundEnabled, bindAudioUnlock } from './sound.js';
 import { createGameHistory, formatHistoryDate } from './history.js';
@@ -33,6 +34,7 @@ const LOCAL_GAME_KEY = 'gotogether-local';
 const LEGACY_LOCAL_GAME_KEY = 'sente-local';
 const newLocalGameId = () => `local:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 const gameHistory = createGameHistory();
+const promptedReviews = new Set();
 const state = {size:19, localMoves:[...opening], localGameId:newLocalGameId(), localStartedAt:Date.now(), review:null, online:null, session:null, notice:'', mode:'play'};
 const historyUi = {filter:'all', selectedId:null, scanningGameId:null, scanStatus:'', lastSyncSig:''};
 const match = {phase:'idle', message:'', userId:null, watcher:null};
@@ -785,7 +787,7 @@ function renderHistory() {
             <div class="hist-game-actions">
               <button type="button" class="button primary" data-hist-open="${escape(selected.id)}">Open on board</button>
               ${canScan ? `<button type="button" class="button outline" data-hist-scan="${escape(selected.id)}" ${scanningThis ? 'disabled' : ''}>${scanningThis ? 'Scanning…' : ((findings.length || josekiFindings.length) ? 'Rescan moves' : 'Scan moves')}</button>` : ''}
-              ${!hiddenForFairPlay && selected.source === 'ogs' && selected.ogsId ? `<button type="button" class="button outline" data-hist-review="${escape(selected.id)}">Conceptual Review</button>` : ''}
+              ${!hiddenForFairPlay && ((selected.source === 'ogs' && selected.ogsId) || (selected.moves?.length || 0) >= 4) ? `<button type="button" class="button outline" data-hist-review="${escape(selected.id)}">Conceptual Review</button>` : ''}
               ${selected.url ? `<a class="button outline" href="${escape(selected.url)}" target="_blank" rel="noreferrer">OGS ${icon('external')}</a>` : ''}
               <button type="button" class="button outline hist-delete" data-hist-delete="${escape(selected.id)}">Remove</button>
             </div>
@@ -967,7 +969,9 @@ function render() {
   const playerRow = (color, {name,rank}, prisoners) => `<div class="player${live&&engine.player===color?' current':''}"><span class="stone ${color===1?'black':'white'}"></span><span class="player-name"><strong>${escape(name)}</strong><small>${remote?`${turnName(color)}${remote.engine?` · ${rank || 'Rank unavailable'}`:''}`:'Local player'}</small></span><span class="captures"><b>${prisoners}</b><small>CAPTURES</small></span>${remote?`<span class="player-clock" data-clock="${color===1?'black':'white'}" role="timer" aria-label="${turnName(color)} clock"><b>—</b><small></small></span>`:''}</div>`;
   const button = (action, glyph, text, enable, extra='') => `<button type="button" class="${extra}" data-action="${action}" title="${text}" aria-label="${text}" ${enable?'':'disabled'}>${icon(glyph)}${extra?' '+text:''}</button>`;
   const soundOn = isSoundEnabled();
-  sidebar.innerHTML = `<section class="card match"><div class="match-top"><span class="tag"><i></i>${remote?'ONLINE GO SERVER':'LOCAL PLAY'}</span><span class="match-top-actions"><button type="button" class="icon-link sound-toggle${soundOn?'':' muted'}" data-action="toggle-sound" aria-pressed="${soundOn?'true':'false'}" title="${soundOn?'Mute stone sounds':'Enable stone sounds'}" aria-label="${soundOn?'Mute stone sounds':'Enable stone sounds'}">${icon(soundOn?'volume':'mute')}</button>${remote?`<a class="icon-link" href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer" aria-label="Open game on OGS">${icon('external')}</a>`:''}</span></div><h2>${escape(heading)}</h2><div class="match-meta">${w} × ${h} <b>·</b> ${escape(engine.rules || 'japanese')} rules <b>·</b> ${engine.komi} komi</div><div class="players">${playerRow(1,black,score.black.prisoners)}${playerRow(2,white,score.white.prisoners)}</div><div class="turn"><span class="stone ${engine.player===2?'white':'black'}"></span> ${escape(status)}${remote&&(!remote.ready||engine.phase==='stone removal')?`<a href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer">Open on OGS ${icon('external')}</a>`:''}</div></section>
+  const isGameFinished = Boolean((remote && engine.phase === 'finished') || (!remote && finishedLocal()));
+  const canReviewNow = isGameFinished && moves.length >= 4 && [9, 13, 19].includes(w) && w === h;
+  sidebar.innerHTML = `<section class="card match"><div class="match-top"><span class="tag"><i></i>${remote?'ONLINE GO SERVER':'LOCAL PLAY'}</span><span class="match-top-actions"><button type="button" class="icon-link sound-toggle${soundOn?'':' muted'}" data-action="toggle-sound" aria-pressed="${soundOn?'true':'false'}" title="${soundOn?'Mute stone sounds':'Enable stone sounds'}" aria-label="${soundOn?'Mute stone sounds':'Enable stone sounds'}">${icon(soundOn?'volume':'mute')}</button>${remote?`<a class="icon-link" href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer" aria-label="Open game on OGS">${icon('external')}</a>`:''}</span></div><h2>${escape(heading)}</h2><div class="match-meta">${w} × ${h} <b>·</b> ${escape(engine.rules || 'japanese')} rules <b>·</b> ${engine.komi} komi</div><div class="players">${playerRow(1,black,score.black.prisoners)}${playerRow(2,white,score.white.prisoners)}</div><div class="turn"><span class="stone ${engine.player===2?'white':'black'}"></span> ${escape(status)}${remote&&(!remote.ready||engine.phase==='stone removal')?`<a href="${OGS}/game/${remote.id}" target="_blank" rel="noreferrer">Open on OGS ${icon('external')}</a>`:''}</div>${canReviewNow?`<button type="button" class="button primary" style="width:100%;margin-top:10px" data-action="review-current-game">${icon('layers')} Review this game</button>`:''}</section>
   <section class="card moves"><div class="card-header"><h3>${icon('layers')} Move history</h3><span>${moves.length} ${moves.length===1?'move':'moves'}</span></div><div class="move-list">${moves.length ? moves.slice(-8).map(m=>`<button data-move="${m.number}" class="${m.number===loc?'selected':''}" title="Review move ${m.number}"><span>${m.number}</span><i class="stone ${m.color===2?'white':'black'}"></i><b>${coordinate(m.x,m.y,h)}</b></button>`).join('') : '<p>No moves yet.</p>'}</div><div class="move-controls">${button('first','first','First move',loc>0)}${button('prev','left','Previous move',loc>0)}${button('next','right','Next move',loc<moves.length)}${button('last','last','Latest move',loc<moves.length)}</div></section>
   <div class="actions">${remote?button('resign','flag','Resign',isPlayer()&&remote.ready&&!remote.pending&&engine.phase==='play','button outline'):button('undo','undo','Undo',moves.length>0&&state.review===null,'button outline')}${button('pass','skip','Pass',allow,'button outline')}</div><div class="notice" role="status">${escape(state.notice)}</div>
   <button class="online-call" data-action="online"><span class="online-icon">${icon('globe')}</span><span><strong id="match-cta">Find a match</strong><small>Play on the Online Go Server</small></span>${icon('arrow')}</button>`;
@@ -1063,6 +1067,55 @@ function modal(title, content) {
 }
 function newGame() {
   modal('New practice game', '<p>Choose a board size. Two players take turns on this device.</p><div class="sizes">'+[9,13,19].map(n=>`<button class="button ${state.size===n?'primary':'outline'}" data-size="${n}">${n} × ${n}</button>`).join('')+'</div>');
+}
+function reviewCurrentGame() {
+  if (dialog.open) dialog.close();
+  const remote = state.online;
+  if (remote?.id) {
+    setMode('review');
+    void reviewCtrl.reviewOgsGame({ ogsGameId: remote.id });
+    return;
+  }
+  const sgf = buildSgfFromMoves({
+    size: state.size,
+    komi: local.komi,
+    rules: local.rules || 'japanese',
+    black: 'Black',
+    white: 'White',
+    moves: state.localMoves,
+  });
+  setMode('review');
+  void reviewCtrl.reviewOgsGame({ sgf, playerName: 'Black' });
+}
+function promptPostGameReview() {
+  const engine = active();
+  const remote = state.online;
+  const moves = history(engine);
+  const gameId = currentGameId();
+  const blackName = remote ? (engine.players?.black?.username || 'Black') : 'Black';
+  const whiteName = remote ? (engine.players?.white?.username || 'White') : 'White';
+  const saved = gameHistory.get(gameId);
+  const tCount = Math.max(liveTsumego.queued.size, saved?.findings?.length || 0);
+  const jCount = Math.max(liveTsumego.josekiQueued.size, saved?.josekiFindings?.length || 0);
+  const radarParts = [];
+  if (tCount) radarParts.push(`${tCount} tsumego`);
+  if (jCount) radarParts.push(`${jCount} wiser joseki`);
+  const radarLine = radarParts.length
+    ? `<p style="margin-top:8px;font-size:13px;color:var(--accent)"><strong>Radar unlocked:</strong> ${radarParts.join(' &amp; ')} captured during this game.</p>`
+    : '';
+  const outcome = remote?.outcome ? ` · ${escape(remote.outcome)}` : '';
+  document.querySelector('#announcement').textContent = 'Game finished. Ready to launch conceptual AI review.';
+  modal(
+    'Game finished — review now?',
+    `<p><strong>${escape(blackName)}</strong> vs <strong>${escape(whiteName)}</strong> · ${moves.length} moves${outcome}.</p>
+     <p style="color:var(--muted);font-size:13px">Run a KataGo + AI conceptual review with interactive stay-on-page variations while the game is fresh.</p>
+     ${radarLine}
+     <div class="match-submit" style="margin-top:14px">
+       <button type="button" class="button primary" data-action="review-current-game">${icon('layers')} Start Conceptual Review</button>
+       <button type="button" class="button outline" data-action="history-current-game">Radar &amp; History</button>
+       <button type="button" class="text-button" data-action="close">Stay on board</button>
+     </div>`
+  );
 }
 async function api(path, options) {
   const res = await fetch(path, options);
@@ -1304,9 +1357,12 @@ function openGame(id, pendingReview = null) {
   socket.on(`${prefix}/gamedata`,data=>{
     if(!live()) return;
     try {
+      const wasLoaded = Boolean(remote.hadData);
+      const prevPhase = remote.engine?.phase;
       const prevMoves = remote.hadData && remote.engine ? history(remote.engine).length : null;
       const prevScore = remote.hadData && remote.engine ? remote.engine.computeScore(true) : null;
       remote.engine=onlinePosition(data); remote.engine.setLastOfficialMove(); remote.ready=true; remote.pending=false;
+      if (data.outcome) remote.outcome = String(data.outcome);
       const nextMoves = history(remote.engine);
       if (prevMoves !== null && nextMoves.length > prevMoves) {
         const latest = nextMoves[nextMoves.length - 1];
@@ -1341,6 +1397,16 @@ function openGame(id, pendingReview = null) {
         state.review = null;
       }
       clearTimeout(loading); render();
+      if (wasLoaded && shouldPromptPostGameReview({
+        gameId: `ogs:${remote.id}`,
+        wasFinished: prevPhase === 'finished',
+        isFinished: remote.engine.phase === 'finished',
+        moveCount: nextMoves.length,
+        promptedIds: promptedReviews,
+      })) {
+        promptedReviews.add(`ogs:${remote.id}`);
+        promptPostGameReview();
+      }
     } catch { remote.message='This OGS game could not be displayed'; render(); }
   });
   socket.on(`${prefix}/clock`,clock=>{
@@ -1367,9 +1433,20 @@ function openGame(id, pendingReview = null) {
   });
   socket.on(`${prefix}/phase`,phase=>{
     if(!live()||!remote.engine) return;
+    const wasFinished = remote.engine.phase === 'finished';
     if(phase==='play') remote.clockStoppedAt=undefined;
     else if(remote.engine.phase==='play') remote.clockStoppedAt=Date.now()-socket.clock_drift;
     remote.engine.phase=phase; remote.pending=false; render();
+    if (shouldPromptPostGameReview({
+      gameId: `ogs:${remote.id}`,
+      wasFinished,
+      isFinished: phase === 'finished',
+      moveCount: history(remote.engine).length,
+      promptedIds: promptedReviews,
+    })) {
+      promptedReviews.add(`ogs:${remote.id}`);
+      promptPostGameReview();
+    }
   });
   socket.on(`${prefix}/undo_accepted`,reload);
   socket.on(`${prefix}/error`,error=>{if(live()){remote.pending=false;notice(typeof error==='string'?error:'OGS rejected the request.');}});
@@ -1378,6 +1455,7 @@ function submit(x,y) {
   if(!canMove()) return;
   if(!state.online) {
     try {
+      const wasFinished = finishedLocal();
       const before=local.computeScore(true);
       play(local,x,y);
       state.localMoves.push([x,y]);
@@ -1387,6 +1465,16 @@ function submit(x,y) {
         playStoneSound('move',{captured});
       }
       save(); notice('');
+      if (shouldPromptPostGameReview({
+        gameId: state.localGameId,
+        wasFinished,
+        isFinished: finishedLocal(),
+        moveCount: state.localMoves.length,
+        promptedIds: promptedReviews,
+      })) {
+        promptedReviews.add(state.localGameId);
+        promptPostGameReview();
+      }
     }
     catch(error) { notice('That intersection is not a legal move.'); }
     return;
@@ -1486,6 +1574,10 @@ app.addEventListener('click',async e=>{
     if (game?.source === 'ogs' && game.ogsId) {
       setMode('review');
       void reviewCtrl.reviewOgsGame({ ogsGameId: game.ogsId });
+    } else if (game && (game.moves?.length || 0) >= 4) {
+      const sgf = buildSgfFromMoves(game);
+      setMode('review');
+      void reviewCtrl.reviewOgsGame({ sgf, playerName: game.black || 'Black' });
     }
     return;
   }
@@ -1606,6 +1698,13 @@ app.addEventListener('click',async e=>{
     case 'tsumego': setMode('tsumego'); break;
     case 'joseki': setMode('joseki'); break;
     case 'review': setMode('review'); break;
+    case 'review-current-game': reviewCurrentGame(); break;
+    case 'history-current-game':
+      if (dialog.open) dialog.close();
+      historyUi.selectedId = currentGameId();
+      historyUi.scanStatus = '';
+      setMode('history');
+      break;
     case 'call-friend': callDialog(Number(el.dataset.friendId),el.dataset.friendName); break;
     case 'start-call': dialog.close(); void calls.start(Number(el.dataset.friendId),el.dataset.mode); break;
     case 'challenge-friend': challengeDialog(Number(el.dataset.friendId),el.dataset.friendName); break;
