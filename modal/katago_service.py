@@ -19,10 +19,10 @@ from typing import Any
 import modal
 
 APP_NAME = "gotogether-katago"
-KATAGO_VERSION = "v1.16.0"
+KATAGO_VERSION = "v1.19.0"
 KATAGO_ZIP_URL = (
     f"https://github.com/lightvector/KataGo/releases/download/{KATAGO_VERSION}/"
-    f"katago-{KATAGO_VERSION}-cuda12.1-linux-x64.zip"
+    f"katago-{KATAGO_VERSION}-cuda12.1-cudnn8.9.7-linux-x64.zip"
 )
 MODEL_NAME = "kata1-b18c384nbt-s9996604416-d4316597426.bin.gz"
 MODEL_URL = (
