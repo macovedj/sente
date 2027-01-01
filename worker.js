@@ -599,6 +599,7 @@ export default {
               apiKey: env.GEMINI_API_KEY,
               model: llmModel,
               prompt: buildReviewPrompt(report),
+              thinkingLevel: 'medium',
             });
             if (llmRes && typeof llmRes === 'object') {
               report.coaching = {

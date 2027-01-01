@@ -54,6 +54,8 @@ image = (
         "unzip -q /tmp/katago.zip -d /opt/katago",
         "chmod +x /opt/katago/katago",
         "rm -f /tmp/katago.zip",
+        # KataGo v1.19+ Linux releases are AppImages; extract once at build time so no FUSE is needed in containers
+        "cd /opt/katago && ./katago --appimage-extract && rm -f /opt/katago/katago && ln -s /opt/katago/squashfs-root/AppRun /opt/katago/katago",
         "/opt/katago/katago version",
         f"curl -fsSL '{MODEL_URL}' -o /opt/katago/{MODEL_NAME}",
     )

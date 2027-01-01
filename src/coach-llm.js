@@ -142,12 +142,24 @@ export async function callGeminiJson({
   apiKey,
   model = DEFAULT_GEMINI_MODEL,
   prompt,
+  thinkingLevel = 'low',
   fetchFn = fetch,
-  timeoutMs = 25000,
+  timeoutMs = 30000,
 }) {
   if (!apiKey) return null;
   const safeModel = /^[A-Za-z0-9._-]{3,64}$/.test(String(model || '')) ? String(model) : DEFAULT_GEMINI_MODEL;
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(safeModel)}:generateContent`;
+
+  const isGemini4 = /^gemini-4-/i.test(safeModel);
+  const generationConfig = isGemini4
+    ? {
+        responseMimeType: 'application/json',
+        thinkingConfig: { thinkingLevel: ['low', 'medium', 'high', 'xhigh'].includes(thinkingLevel) ? thinkingLevel : 'low' },
+      }
+    : {
+        temperature: 0.35,
+        responseMimeType: 'application/json',
+      };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -160,10 +172,7 @@ export async function callGeminiJson({
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.35,
-          responseMimeType: 'application/json',
-        },
+        generationConfig,
       }),
       signal: controller.signal,
     });
