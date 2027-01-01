@@ -12,6 +12,7 @@ import {
   matchVideosForContext,
 } from '../src/tsumego-videos.js';
 import { TSUMEGO_CATEGORIES } from '../src/tsumego-categories.js';
+import { parseIsoDuration, parseVideoId } from '../scripts/index-youtube-lessons.js';
 
 const videoCatalog = JSON.parse(
   fs.readFileSync(new URL('../data/tsumego/video-lessons.json', import.meta.url), 'utf8'),
@@ -119,4 +120,13 @@ test('matchVideosForContext filters by category, boosts motif matches, and prior
   assert.ok(weakMatches.length >= 3);
   assert.equal(weakMatches[0].category, 'ko-seki');
   assert.ok(weakMatches[0].matchReasons.some((r) => r.includes('#1 weakness')));
+});
+
+test('YouTube Data API v3 helpers parse ISO 8601 durations and video IDs cleanly', () => {
+  assert.equal(parseIsoDuration('PT5M51S'), 351);
+  assert.equal(parseIsoDuration('PT1H2M3S'), 3723);
+  assert.equal(parseIsoDuration('PT45S'), 45);
+  assert.equal(parseVideoId('https://www.youtube.com/watch?v=kUBO9T0CxSM&t=44s'), 'kUBO9T0CxSM');
+  assert.equal(parseVideoId('https://youtu.be/FPU7jvTWbrw'), 'FPU7jvTWbrw');
+  assert.equal(parseVideoId('not-a-valid-id'), null);
 });

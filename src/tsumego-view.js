@@ -1434,6 +1434,10 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
             </article>`;
           }).join('')}
         </div>` : `<div class="card tsu-empty">No indexed video lessons match your current filters.</div>`}
+      <footer class="tsu-yt-attribution">
+        <span>Video lessons link to and embed official YouTube channels: ${YOUTUBE_CHANNELS.map(ch => `<a href="${escape(ch.url)}" target="_blank" rel="noreferrer">${escape(ch.name)}</a>`).join(' · ')}.</span>
+        <span>Powered by YouTube · <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">YouTube Terms of Service</a> · <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Google Privacy Policy</a></span>
+      </footer>
     `;
   }
 
