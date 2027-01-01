@@ -118,7 +118,7 @@ const reviewView = document.querySelector('#review-view');
 const navHistoryPill = document.querySelector('#nav-history-pill');
 const tsumego = createTsumegoController({ mountEl: tsumegoView, getSession: () => state.session, getHistoryGames: () => gameHistory.list() });
 const joseki = createJosekiController({ mountEl: josekiView });
-const reviewCtrl = createReviewController({ mountEl: reviewView });
+const reviewCtrl = createReviewController({ mountEl: reviewView, getSession: () => state.session });
 function setMode(mode) {
   state.mode = mode;
   document.querySelectorAll('.top nav button').forEach(b => {
@@ -785,6 +785,7 @@ function renderHistory() {
             <div class="hist-game-actions">
               <button type="button" class="button primary" data-hist-open="${escape(selected.id)}">Open on board</button>
               ${canScan ? `<button type="button" class="button outline" data-hist-scan="${escape(selected.id)}" ${scanningThis ? 'disabled' : ''}>${scanningThis ? 'Scanning…' : ((findings.length || josekiFindings.length) ? 'Rescan moves' : 'Scan moves')}</button>` : ''}
+              ${!hiddenForFairPlay && selected.source === 'ogs' && selected.ogsId ? `<button type="button" class="button outline" data-hist-review="${escape(selected.id)}">Conceptual Review</button>` : ''}
               ${selected.url ? `<a class="button outline" href="${escape(selected.url)}" target="_blank" rel="noreferrer">OGS ${icon('external')}</a>` : ''}
               <button type="button" class="button outline hist-delete" data-hist-delete="${escape(selected.id)}">Remove</button>
             </div>
@@ -1478,6 +1479,14 @@ app.addEventListener('click',async e=>{
   }
   if(el.dataset.histScan) {
     scanHistoricalGame(el.dataset.histScan);
+    return;
+  }
+  if(el.dataset.histReview) {
+    const game = gameHistory.get(el.dataset.histReview);
+    if (game?.source === 'ogs' && game.ogsId) {
+      setMode('review');
+      void reviewCtrl.reviewOgsGame({ ogsGameId: game.ogsId });
+    }
     return;
   }
   if(el.dataset.histDelete) {

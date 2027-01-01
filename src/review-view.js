@@ -65,11 +65,14 @@ function synthesizeMomentCopy(m) {
   };
 }
 
-export function createReviewController({ mountEl }) {
+export function createReviewController({ mountEl, getSession = () => null } = {}) {
   const state = {
     mounted: false,
     active: false,
     loading: false,
+    generating: false,
+    generateError: '',
+    apiStatus: null, // { katagoConfigured, llmConfigured, model }
     error: '',
     report: null,
     game: null,
@@ -79,10 +82,87 @@ export function createReviewController({ mountEl }) {
     showHeatmap: true,
     showNextHint: true,
     statusNote: '',
+    whatIfLoading: false,
+    whatIfError: '',
+    whatIfResult: null,
+    whatIfQuestion: '',
     autoTimer: null,
     board: null,
     canvasEl: null,
   };
+
+  async function refreshApiStatus() {
+    try {
+      const res = await fetch('/api/review/status');
+      if (res.ok) {
+        state.apiStatus = await res.json();
+        if (state.mounted) renderShell();
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function runLiveReview({ ogsGameId = null, sgf = '', playerName = '' } = {}) {
+    stopAutoPlay();
+    state.generating = true;
+    state.generateError = '';
+    state.whatIfResult = null;
+    state.whatIfError = '';
+    renderShell();
+    try {
+      const res = await fetch('/api/review', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ogsGameId: ogsGameId || undefined,
+          sgf: sgf || undefined,
+          playerName: playerName || getSession()?.user?.username || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Review request failed (${res.status}).`);
+      state.generating = false;
+      loadReportData(data);
+    } catch (err) {
+      state.generating = false;
+      state.generateError = err?.message || 'Could not generate review.';
+      renderShell();
+    }
+  }
+
+  async function askCoachAboutVariation() {
+    const moment = currentMoment();
+    const player = getPlayer(moment);
+    if (!moment || !player || !state.report?.sgf) return;
+    const view = player.getRenderState();
+    const varMoves = view.moves.slice(0, Math.max(1, view.step));
+    if (!varMoves.length) return;
+
+    state.whatIfLoading = true;
+    state.whatIfError = '';
+    state.whatIfResult = null;
+    renderStageOnly();
+    try {
+      const res = await fetch('/api/review/whatif', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sgf: state.report.sgf,
+          moveNum: moment.moveNum,
+          variationMoves: varMoves,
+          question: state.whatIfQuestion || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Coach request failed (${res.status}).`);
+      state.whatIfLoading = false;
+      state.whatIfResult = data;
+      renderStageOnly();
+    } catch (err) {
+      state.whatIfLoading = false;
+      state.whatIfError = err?.message || 'Could not evaluate this variation.';
+      renderStageOnly();
+    }
+  }
 
   function stopAutoPlay() {
     if (state.autoTimer) {
@@ -154,6 +234,8 @@ export function createReviewController({ mountEl }) {
       player.jumpTo(startAtStep);
     }
     state.statusNote = note || '';
+    state.whatIfResult = null;
+    state.whatIfError = '';
     updateActiveCardHighlight();
     renderStageOnly();
   }
@@ -301,6 +383,31 @@ export function createReviewController({ mountEl }) {
         <button type="button" class="button outline ${state.fullBoard ? 'active-toggle' : ''}" data-rev-act="full">Full 19×19</button>
         <button type="button" class="button outline ${state.showNextHint ? 'active-toggle' : ''}" data-rev-act="hint">Next Hint</button>
       </div>
+
+      ${isCustom && view.step > 0 ? `
+        <div class="card rev-whatif-box">
+          <div class="rev-whatif-head">
+            <strong>✨ Ask Coach about Your Variation</strong>
+            <span>${escape(view.moves.slice(0, view.step).join(' → '))}</span>
+          </div>
+          <form class="rev-whatif-form" id="rev-whatif-form">
+            <input type="text" id="rev-whatif-q" maxlength="200" value="${escape(state.whatIfQuestion)}" placeholder="Optional question, e.g. Why doesn’t this cut work?" autocomplete="off">
+            <button type="submit" class="button primary" ${state.whatIfLoading ? 'disabled' : ''}>${state.whatIfLoading ? 'Evaluating…' : 'Ask Coach'}</button>
+          </form>
+          ${state.whatIfError ? `<p class="rev-whatif-err">${escape(state.whatIfError)}</p>` : ''}
+          ${state.whatIfResult ? `
+            <div class="rev-whatif-result">
+              <div class="live-pills">
+                <span class="live-pill ${state.whatIfResult.scoreDiffFromBest >= -1.2 ? 'joseki' : state.whatIfResult.scoreDiffFromBest >= -3.5 ? 'hot' : 'mistake'}">${escape(state.whatIfResult.verdict || 'Evaluated')}</span>
+                <span class="live-pill rank">${state.whatIfResult.scoreDiffFromBest >= 0 ? '+' : ''}${state.whatIfResult.scoreDiffFromBest} pts vs best (${escape(state.whatIfResult.bestMove)})</span>
+              </div>
+              <p class="rev-moment-body" style="margin:4px 0">${escape(state.whatIfResult.explanation)}</p>
+              ${state.whatIfResult.continuationPv?.length ? `
+                <button type="button" class="rev-var-btn refutation" data-rev-act="apply-coach-reply">
+                  ▶ Load Coach’s Reply on Board: ${escape(state.whatIfResult.continuationPv.slice(0, 5).join(' → '))}
+                </button>` : ''}
+            </div>` : ''}
+        </div>` : ''}
     `;
 
     const canvas = slot.querySelector('#rev-canvas');
@@ -333,6 +440,10 @@ export function createReviewController({ mountEl }) {
     const phases = r.phases || {};
     const moments = r.moments || [];
     const coaching = r.coaching || {};
+    const st = state.apiStatus;
+    const statusBadge = st?.katagoConfigured
+      ? `<span class="tsu-badge tsu-badge-ok">${st.llmConfigured ? `KataGo + ${escape(st.model)} Ready` : 'KataGo Ready'}</span>`
+      : `<span class="tsu-badge tsu-badge-rank">Sample Mode · Connect Modal + Gemini for live OGS reviews</span>`;
 
     mountEl.innerHTML = `
       <div class="tsu-header">
@@ -346,12 +457,23 @@ export function createReviewController({ mountEl }) {
           </p>
         </div>
         <div class="tsu-header-right">
+          ${statusBadge}
           <label class="button outline" style="cursor:pointer">
             Load Review JSON
             <input type="file" id="rev-file-input" accept="application/json,.json" hidden>
           </label>
         </div>
       </div>
+
+      <section class="card rev-gen-bar">
+        <form id="rev-ogs-form" class="rev-gen-form">
+          <label class="sr-only" for="rev-ogs-input">OGS game link or ID</label>
+          <input id="rev-ogs-input" name="game" placeholder="Review any OGS game — paste link or ID (e.g. 93832994)" autocomplete="off" required>
+          <button type="submit" class="button primary" ${state.generating ? 'disabled' : ''}>${state.generating ? 'Analyzing with KataGo…' : 'Generate Review'}</button>
+        </form>
+        ${state.generating ? '<p class="rev-gen-status" role="status">Running 2-pass KataGo GPU analysis &amp; conceptual coaching (~15–25s)…</p>' : ''}
+        ${state.generateError ? `<p class="rev-whatif-err" role="status">${escape(state.generateError)}</p>` : ''}
+      </section>
 
       <div class="rev-layout">
         <section class="rev-stage-col" id="rev-stage-slot" aria-label="Interactive variation board"></section>
@@ -427,6 +549,31 @@ export function createReviewController({ mountEl }) {
     renderStageOnly();
   }
 
+  mountEl.addEventListener('submit', (e) => {
+    if (e.target.id === 'rev-ogs-form') {
+      e.preventDefault();
+      const raw = String(new FormData(e.target).get('game') || '').trim();
+      const id = Number(raw.match(/^(?:https:\/\/(?:www\.)?online-go\.com\/game\/)?([1-9]\d{0,11})(?:\/?(?:[?#].*)?)$/)?.[1]);
+      if (!id) {
+        state.generateError = 'Enter a numeric OGS game ID or online-go.com/game link.';
+        renderShell();
+        return;
+      }
+      void runLiveReview({ ogsGameId: id });
+      return;
+    }
+    if (e.target.id === 'rev-whatif-form') {
+      e.preventDefault();
+      const inp = mountEl.querySelector('#rev-whatif-q');
+      state.whatIfQuestion = inp ? inp.value.trim() : '';
+      void askCoachAboutVariation();
+    }
+  });
+
+  mountEl.addEventListener('input', (e) => {
+    if (e.target.id === 'rev-whatif-q') state.whatIfQuestion = e.target.value;
+  });
+
   mountEl.addEventListener('change', async (e) => {
     const input = e.target.closest('#rev-file-input');
     if (!input || !input.files?.[0]) return;
@@ -498,8 +645,16 @@ export function createReviewController({ mountEl }) {
         break;
       case 'last': stopAutoPlay(); player?.last(); state.statusNote = ''; renderStageOnly(); break;
       case 'auto': toggleAutoPlay(); break;
-      case 'undo-custom': stopAutoPlay(); player?.undoCustom(); state.statusNote = ''; renderStageOnly(); break;
-      case 'clear-custom': stopAutoPlay(); player?.clearCustom(); state.statusNote = ''; renderStageOnly(); break;
+      case 'undo-custom': stopAutoPlay(); player?.undoCustom(); state.whatIfResult = null; state.whatIfError = ''; state.statusNote = ''; renderStageOnly(); break;
+      case 'clear-custom': stopAutoPlay(); player?.clearCustom(); state.whatIfResult = null; state.whatIfError = ''; state.statusNote = ''; renderStageOnly(); break;
+      case 'apply-coach-reply':
+        stopAutoPlay();
+        if (player && state.whatIfResult?.continuationPv?.length) {
+          player.appendCoachReply(state.whatIfResult.continuationPv);
+          state.statusNote = 'Loaded Coach’s reply onto the board — press Next (→) to step through it.';
+          renderStageOnly();
+        }
+        break;
       case 'pass':
         stopAutoPlay();
         if (player) {
@@ -554,12 +709,21 @@ export function createReviewController({ mountEl }) {
       state.mounted = true;
       state.active = true;
       mountEl.classList.remove('tsu-hidden');
+      if (!state.apiStatus) void refreshApiStatus();
       if (!state.report && !state.loading) {
         await loadSampleReview();
       } else {
         renderShell();
         if (state.board) setTimeout(() => state.board.draw(), 20);
       }
+    },
+    async reviewOgsGame({ ogsGameId = null, sgf = '', playerName = '' } = {}) {
+      state.mounted = true;
+      state.active = true;
+      mountEl.classList.remove('tsu-hidden');
+      if (!state.apiStatus) void refreshApiStatus();
+      if (!state.report) await loadSampleReview();
+      await runLiveReview({ ogsGameId, sgf, playerName });
     },
     loadReport(data) {
       state.mounted = true;

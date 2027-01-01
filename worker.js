@@ -1,3 +1,19 @@
+import {
+  parseSgfGame,
+  buildBoardAtMove,
+  summarizeGamePhases,
+  buildMomentFactSheet,
+  simulatePv,
+  analyzeOwnershipDelta,
+} from './src/katago-bridge.js';
+import {
+  DEFAULT_GEMINI_MODEL,
+  buildReviewPrompt,
+  buildWhatIfPrompt,
+  callGeminiJson,
+  deterministicWhatIfFallback,
+} from './src/coach-llm.js';
+
 const OGS = 'https://online-go.com';
 const SESSION = 'gotogether_session';
 const STATE = 'gotogether_oauth';
@@ -57,6 +73,37 @@ async function fetchOgs(path,access,accept='application/json',extra={}) {
 }
 async function getOgs(path,access) {
   return await (await fetchOgs(path,access,'application/json')).json();
+}
+function normalizeKataGoUrl(raw) {
+  const s = String(raw || '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    const local = u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+    if (u.protocol !== 'https:' && !local) return '';
+    return u.href.replace(/\/+$/, '');
+  } catch { return ''; }
+}
+async function callKataGo(env, subPath, payload, timeoutMs = 110_000) {
+  const base = normalizeKataGoUrl(env.KATAGO_API_URL);
+  if (!base) throw new Error('KATAGO_NOT_CONFIGURED');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const reqHeaders = { 'content-type': 'application/json', accept: 'application/json' };
+  if (env.KATAGO_API_TOKEN) reqHeaders.authorization = `Bearer ${env.KATAGO_API_TOKEN}`;
+  try {
+    const res = await fetch(`${base}${subPath}`, {
+      method: 'POST',
+      headers: reqHeaders,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.error || `KataGo service returned HTTP ${res.status}.`);
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 async function postOgs(path,access,payload) {
   const res=await fetchOgs(path,access,'application/json',{
@@ -273,7 +320,7 @@ export default {
     if(!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     const configured=Boolean(env.OGS_CLIENT_ID&&env.OGS_CLIENT_SECRET&&env.SESSION_SECRET?.length>=32);
     const path=url.pathname;
-    const postRoutes=['/api/ogs/logout','/api/ogs/challenge','/api/calls'];
+    const postRoutes=['/api/ogs/logout','/api/ogs/challenge','/api/calls','/api/review','/api/review/whatif'];
     const isPost=postRoutes.includes(path);
     if(request.method!==(isPost?'POST':'GET')) return json({error:'Method not allowed'},405);
     if(isPost && request.headers.get('Origin')!==url.origin) return json({error:'Origin not allowed'},403);
@@ -304,7 +351,7 @@ export default {
       }
     }
 
-    const apiRoutes=['/api/session','/api/ogs/games','/api/ogs/socket','/api/ogs/friends','/api/ogs/challenge','/api/calls','/api/ogs/player','/api/ogs/history','/api/ogs/sgf','/api/ogs/joseki'];
+    const apiRoutes=['/api/session','/api/ogs/games','/api/ogs/socket','/api/ogs/friends','/api/ogs/challenge','/api/calls','/api/ogs/player','/api/ogs/history','/api/ogs/sgf','/api/ogs/joseki','/api/review/status','/api/review','/api/review/whatif'];
     if(!apiRoutes.includes(path)) return json({error:'Not found'},404);
     const session=configured?await unseal(getCookie(request,SESSION),env.SESSION_SECRET):null;
     if(path==='/api/session') return json({configured,user:session?.user||null});
@@ -432,6 +479,273 @@ export default {
         if(error instanceof OgsHttpError && error.status===429) return json({error:'OGS rate limit reached.'},429);
         if(error instanceof OgsHttpError && (error.status===403||error.status===404)) return json({error:'Game SGF is private or unavailable.'},error.status);
         return json({error:'Could not download game SGF from OGS.'},502);
+      }
+    }
+
+    if(path==='/api/review/status') {
+      return json({
+        katagoConfigured: Boolean(normalizeKataGoUrl(env.KATAGO_API_URL)),
+        llmConfigured: Boolean(env.GEMINI_API_KEY),
+        model: env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
+      });
+    }
+
+    if(path==='/api/review' && request.method==='POST') {
+      if(!normalizeKataGoUrl(env.KATAGO_API_URL)) {
+        return json({
+          error: 'KataGo GPU endpoint is not configured yet. Deploy modal/katago_service.py and set KATAGO_API_URL, KATAGO_API_TOKEN, and GEMINI_API_KEY secrets on your Worker.',
+          code: 'KATAGO_NOT_CONFIGURED',
+        }, 503);
+      }
+      const body = await request.json().catch(() => null);
+      if(!body || typeof body !== 'object') return json({error:'Invalid JSON body.'}, 400);
+
+      let ogsGameId = body.ogsGameId ? Number(body.ogsGameId) : null;
+      let sgfText = typeof body.sgf === 'string' ? body.sgf.trim() : '';
+      if (!sgfText && ogsGameId) {
+        if (!Number.isSafeInteger(ogsGameId) || ogsGameId <= 0) return json({error:'Invalid OGS game ID.'}, 400);
+        try {
+          const res = await fetchOgs(`/api/v1/games/${ogsGameId}/sgf`, session?.access, 'application/x-go-sgf, text/plain');
+          sgfText = await res.text();
+          if (!sgfText.trim().startsWith('(')) return json({error:'OGS did not return a valid SGF.'}, 502);
+        } catch(error) {
+          if (error instanceof OgsHttpError && error.status === 429) return json({error:'OGS rate limit reached.'}, 429);
+          if (error instanceof OgsHttpError && (error.status === 403 || error.status === 404)) return json({error:'Game SGF is private or unavailable.'}, error.status);
+          return json({error:'Could not download game SGF from OGS.'}, 502);
+        }
+      }
+      if (!sgfText || sgfText.length > 200_000 || !sgfText.startsWith('(')) {
+        return json({error:'Provide a valid OGS game ID or SGF.'}, 400);
+      }
+
+      const game = parseSgfGame(sgfText);
+      if (![9, 13, 19].includes(game.size) || game.moves.length < 4) {
+        return json({error:'Game must be 9×9, 13×13, or 19×19 with at least 4 moves.'}, 400);
+      }
+
+      const requestedPlayer = String(body.playerName || session?.user?.username || '').trim();
+      let targetColor = null;
+      if (body.targetColor === 'B' || body.targetColor === 1) targetColor = 1;
+      else if (body.targetColor === 'W' || body.targetColor === 2) targetColor = 2;
+      else if (requestedPlayer) {
+        if (game.black.toLowerCase() === requestedPlayer.toLowerCase()) targetColor = 1;
+        else if (game.white.toLowerCase() === requestedPlayer.toLowerCase()) targetColor = 2;
+      }
+
+      const maxMoments = Math.max(1, Math.min(6, Number(body.maxMoments) || 5));
+      try {
+        const kg = await callKataGo(env, '/analyze', {
+          rules: game.rules,
+          komi: game.komi,
+          size: game.size,
+          initialStones: game.initialStones,
+          moves: game.moves.map(m => [m.colorStr, m.gtp]),
+          targetColor: targetColor === 1 ? 'B' : targetColor === 2 ? 'W' : null,
+          sweepVisits: 30,
+          deepVisits: 250,
+          maxMoments,
+          minLoss: 2.5,
+        });
+
+        const sweepByTurn = new Map();
+        for (const r of Array.isArray(kg.sweep) ? kg.sweep : []) {
+          sweepByTurn.set(r.turnNumber, {
+            turnNumber: r.turnNumber,
+            scoreLead: r.rootInfo?.scoreLead ?? 0,
+            winrate: r.rootInfo?.winrate ?? 0.5,
+            topMove: r.moveInfos?.[0]?.move || '',
+          });
+        }
+        const phases = summarizeGamePhases(sweepByTurn, game, targetColor);
+        const moments = (Array.isArray(kg.momentsRaw) ? kg.momentsRaw : []).map(mr =>
+          buildMomentFactSheet({
+            game,
+            moveNum: mr.moveNum,
+            beforeAnalysis: mr.beforeAnalysis,
+            playedAnalysis: mr.playedAnalysis,
+            bestAnalysis: mr.bestAnalysis,
+          })
+        );
+
+        const report = {
+          ogsGameId,
+          ogsUrl: ogsGameId ? `${OGS}/game/${ogsGameId}` : null,
+          sgf: sgfText,
+          game: {
+            black: game.black,
+            blackRank: game.blackRank,
+            white: game.white,
+            whiteRank: game.whiteRank,
+            size: game.size,
+            komi: game.komi,
+            rules: game.rules,
+            result: game.result,
+            date: game.date,
+            totalMoves: game.moves.length,
+          },
+          targetPlayer: targetColor === 1 ? game.black : targetColor === 2 ? game.white : 'Both',
+          targetColor: targetColor === 1 ? 'Black' : targetColor === 2 ? 'White' : 'Both',
+          phases,
+          josekiAlerts: [],
+          moments,
+          coaching: null,
+          poweredBy: { katagoModel: kg.model || 'b18c384nbt', llmModel: null },
+        };
+
+        if (env.GEMINI_API_KEY && moments.length) {
+          try {
+            const llmModel = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+            const llmRes = await callGeminiJson({
+              apiKey: env.GEMINI_API_KEY,
+              model: llmModel,
+              prompt: buildReviewPrompt(report),
+            });
+            if (llmRes && typeof llmRes === 'object') {
+              report.coaching = {
+                headline: String(llmRes.headline || '').slice(0, 200),
+                unifyingLesson: String(llmRes.unifyingLesson || '').slice(0, 800),
+              };
+              const byMove = new Map(
+                (Array.isArray(llmRes.moments) ? llmRes.moments : []).map(cm => [Number(cm.moveNum), cm])
+              );
+              for (const m of report.moments) {
+                const cm = byMove.get(m.moveNum);
+                if (cm) {
+                  m.coaching = {
+                    title: String(cm.title || '').slice(0, 140),
+                    whatHappened: String(cm.whatHappened || '').slice(0, 600),
+                    wiserWhy: String(cm.wiserWhy || '').slice(0, 600),
+                    takeaway: String(cm.takeaway || '').slice(0, 300),
+                  };
+                }
+              }
+              report.poweredBy.llmModel = llmModel;
+            }
+          } catch { /* fallback cleanly to deterministic Fact Sheet copy in UI */ }
+        }
+
+        return json(report);
+      } catch(error) {
+        return json({error: error?.message || 'Could not complete KataGo game review.'}, 502);
+      }
+    }
+
+    if(path==='/api/review/whatif' && request.method==='POST') {
+      if(!normalizeKataGoUrl(env.KATAGO_API_URL)) {
+        return json({
+          error: 'KataGo GPU endpoint is not configured yet. Deploy modal/katago_service.py and set KATAGO_API_URL on your Worker.',
+          code: 'KATAGO_NOT_CONFIGURED',
+        }, 503);
+      }
+      const body = await request.json().catch(() => null);
+      const sgfText = typeof body?.sgf === 'string' ? body.sgf.trim() : '';
+      const moveNum = Number(body?.moveNum);
+      const rawVar = Array.isArray(body?.variationMoves) ? body.variationMoves : [];
+      const userQuestion = typeof body?.question === 'string' ? body.question.trim().slice(0, 240) : '';
+      if (!sgfText || !sgfText.startsWith('(') || sgfText.length > 200_000) {
+        return json({error:'Valid game SGF is required.'}, 400);
+      }
+      const game = parseSgfGame(sgfText);
+      if (!Number.isInteger(moveNum) || moveNum < 1 || moveNum > game.moves.length) {
+        return json({error:'Invalid move number for variation.'}, 400);
+      }
+      const cleanVar = rawVar
+        .map(s => String(s || '').trim())
+        .filter(s => /^(pass|[A-HJ-T](?:1[0-9]|[1-9]))$/i.test(s))
+        .slice(0, 20);
+      if (!cleanVar.length) return json({error:'Provide at least one valid variation move.'}, 400);
+
+      const mv = game.moves[moveNum - 1];
+      const prefixMoves = game.moves.slice(0, moveNum - 1).map(m => [m.colorStr, m.gtp]);
+      let c = mv.color;
+      const variationPairs = cleanVar.map(gtp => {
+        const pair = [c === 2 ? 'W' : 'B', gtp.toLowerCase() === 'pass' ? 'pass' : gtp.toUpperCase()];
+        c = 3 - c;
+        return pair;
+      });
+
+      try {
+        const kg = await callKataGo(env, '/whatif', {
+          rules: game.rules,
+          komi: game.komi,
+          size: game.size,
+          initialStones: game.initialStones,
+          prefixMoves,
+          variationMoves: variationPairs,
+          visits: 220,
+        }, 60_000);
+
+        const sign = mv.color === 2 ? -1 : 1;
+        const scoreBefore = Number(((kg.baseAnalysis?.rootInfo?.scoreLead ?? 0) * sign).toFixed(1));
+        const scoreAfterHypothesis = Number(((kg.varAnalysis?.rootInfo?.scoreLead ?? 0) * sign).toFixed(1));
+        const scoreDiffFromBest = Number((scoreAfterHypothesis - scoreBefore).toFixed(1));
+        const bestMove = kg.baseAnalysis?.moveInfos?.[0]?.move || '';
+        const bestPv = (kg.baseAnalysis?.moveInfos?.[0]?.pv || []).slice(0, 6);
+        const continuationPv = (kg.varAnalysis?.moveInfos?.[0]?.pv || []).slice(0, 6);
+
+        const boardBefore = buildBoardAtMove(game, moveNum - 1);
+        const sim = simulatePv(boardBefore, [...cleanVar, ...continuationPv.slice(0, 4)], mv.color, { maxPlies: cleanVar.length + 4 });
+        const ownershipImpact = analyzeOwnershipDelta(boardBefore, kg.baseAnalysis?.ownership, kg.varAnalysis?.ownership, mv.color);
+
+        let verdict = '';
+        let explanation = '';
+        let llmUsed = null;
+        const llmArgs = {
+          game,
+          moveNum,
+          mover: mv.color === 2 ? 'White' : 'Black',
+          hypothesisMoves: cleanVar,
+          scoreBefore,
+          scoreAfterHypothesis,
+          scoreDiffFromBest,
+          bestMove,
+          bestPv,
+          continuationPv,
+          captures: sim.totalCaptures,
+          ownershipImpact,
+          userQuestion,
+        };
+
+        if (env.GEMINI_API_KEY) {
+          try {
+            const llmModel = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+            const llmRes = await callGeminiJson({
+              apiKey: env.GEMINI_API_KEY,
+              model: llmModel,
+              prompt: buildWhatIfPrompt(llmArgs),
+            });
+            if (llmRes?.explanation) {
+              verdict = String(llmRes.verdict || '').slice(0, 60);
+              explanation = String(llmRes.explanation || '').slice(0, 800);
+              llmUsed = llmModel;
+            }
+          } catch { /* fallback below */ }
+        }
+        if (!explanation) {
+          const fb = deterministicWhatIfFallback(llmArgs);
+          verdict = fb.verdict;
+          explanation = fb.explanation;
+        }
+
+        return json({
+          ok: true,
+          moveNum,
+          mover: mv.color === 2 ? 'White' : 'Black',
+          hypothesisMoves: cleanVar,
+          scoreBefore,
+          scoreAfterHypothesis,
+          scoreDiffFromBest,
+          bestMove,
+          bestPv,
+          continuationPv,
+          captures: sim.totalCaptures,
+          ownershipImpact: ownershipImpact.map(({ cells, ...rest }) => rest),
+          verdict,
+          explanation,
+          llmUsed,
+        });
+      } catch(error) {
+        return json({error: error?.message || 'Could not evaluate this variation right now.'}, 502);
       }
     }
 

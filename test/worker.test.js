@@ -242,3 +242,104 @@ test('public OGS joseki proxy validates IDs and normalizes OJE position payload'
   assert.equal(data.next_moves.length,1);
   assert.equal(data.next_moves[0].placement,'R14');
 });
+
+test('review status, live POST /api/review, and POST /api/review/whatif integrate KataGo + Gemini cleanly',async t=>{
+  // 1) Unconfigured status & graceful 503
+  const uncfg=await (await worker.fetch(request('/api/review/status'),{})).json();
+  assert.equal(uncfg.katagoConfigured,false);
+  assert.equal(uncfg.llmConfigured,false);
+
+  const uncfgPost=await worker.fetch(new Request('https://sente.example/api/review',{
+    method:'POST',
+    headers:{'content-type':'application/json',Origin:'https://sente.example'},
+    body:JSON.stringify({ogsGameId:93832994})
+  }),{});
+  assert.equal(uncfgPost.status,503);
+
+  // 2) Full mocked Modal KataGo + Gemini API pipeline
+  const sgf='(;GM[1]FF[4]SZ[19]KM[6.5]PB[djmacovei]PW[kesav]BR[7k]WR[7k]RE[W+R];B[pd];W[dd];B[pp];W[dp];B[qf];W[nc];B[rd])';
+  const own=new Array(361).fill(0);
+  const env={
+    KATAGO_API_URL:'https://example--gotogether-katago.modal.run',
+    KATAGO_API_TOKEN:'secret-katago-token',
+    GEMINI_API_KEY:'secret-gemini-key',
+    GEMINI_MODEL:'gemini-2.5-flash',
+  };
+
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    const u=new URL(url);
+    if(u.origin==='https://online-go.com'&&u.pathname==='/api/v1/games/93832994/sgf') {
+      return new Response(sgf,{status:200,headers:{'content-type':'text/plain'}});
+    }
+    if(u.origin==='https://example--gotogether-katago.modal.run'&&u.pathname==='/analyze') {
+      assert.equal(init.headers.authorization,'Bearer secret-katago-token');
+      return Response.json({
+        model:'kata1-b18c384nbt',
+        sweep:[
+          {turnNumber:0,rootInfo:{scoreLead:0,winrate:0.5},moveInfos:[{move:'Q16'}]},
+          {turnNumber:6,rootInfo:{scoreLead:0.4,winrate:0.52},moveInfos:[{move:'D6'}]},
+          {turnNumber:7,rootInfo:{scoreLead:-5.2,winrate:0.31},moveInfos:[{move:'D6'}]},
+        ],
+        momentsRaw:[{
+          moveNum:7,
+          beforeAnalysis:{rootInfo:{scoreLead:0.4,winrate:0.52},moveInfos:[{move:'D6',scoreLead:0.4,pv:['D6','F3']}],ownership:own},
+          playedAnalysis:{rootInfo:{scoreLead:-5.2,winrate:0.31},moveInfos:[{move:'D6',scoreLead:-5.2,pv:['D6','C6']}],ownership:own},
+          bestAnalysis:{rootInfo:{scoreLead:0.4,winrate:0.52},ownership:own},
+        }],
+      });
+    }
+    if(u.origin==='https://example--gotogether-katago.modal.run'&&u.pathname==='/whatif') {
+      assert.equal(init.headers.authorization,'Bearer secret-katago-token');
+      return Response.json({
+        model:'kata1-b18c384nbt',
+        baseAnalysis:{rootInfo:{scoreLead:0.4,winrate:0.52},moveInfos:[{move:'D6',scoreLead:0.4,pv:['D6','F3']}],ownership:own},
+        varAnalysis:{rootInfo:{scoreLead:-3.8,winrate:0.36},moveInfos:[{move:'D6',scoreLead:-3.8,pv:['D6','C6']}],ownership:own},
+      });
+    }
+    if(u.origin==='https://generativelanguage.googleapis.com') {
+      assert.equal(init.headers['x-goog-api-key'],'secret-gemini-key');
+      const bodyObj=JSON.parse(init.body);
+      const txt=bodyObj.contents[0].parts[0].text;
+      if(txt.includes('VARIATION FACT SHEET JSON')) {
+        return Response.json({
+          candidates:[{content:{parts:[{text:JSON.stringify({verdict:'Refuted',explanation:'White immediately takes the big point at D6.'})}]}}]
+        });
+      }
+      return Response.json({
+        candidates:[{content:{parts:[{text:JSON.stringify({
+          headline:'Watch the Big Open Corner',
+          unifyingLesson:'Prioritize big points over slow local responses.',
+          moments:[{moveNum:7,title:'Tenuki to D6',whatHappened:'S16 was slow.',wiserWhy:'D6 approaches the big corner.',takeaway:'Check whole-board big points first.'}]
+        })}]}}]
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const cfgStatus=await (await worker.fetch(request('/api/review/status'),env)).json();
+  assert.equal(cfgStatus.katagoConfigured,true);
+  assert.equal(cfgStatus.llmConfigured,true);
+
+  const revRes=await worker.fetch(new Request('https://sente.example/api/review',{
+    method:'POST',
+    headers:{'content-type':'application/json',Origin:'https://sente.example'},
+    body:JSON.stringify({ogsGameId:93832994,playerName:'djmacovei'})
+  }),env);
+  assert.equal(revRes.status,200);
+  const revData=await revRes.json();
+  assert.equal(revData.moments.length,1);
+  assert.equal(revData.coaching.headline,'Watch the Big Open Corner');
+  assert.equal(revData.moments[0].coaching.title,'Tenuki to D6');
+  assert.equal(revData.poweredBy.llmModel,'gemini-2.5-flash');
+
+  const wiRes=await worker.fetch(new Request('https://sente.example/api/review/whatif',{
+    method:'POST',
+    headers:{'content-type':'application/json',Origin:'https://sente.example'},
+    body:JSON.stringify({sgf,moveNum:7,variationMoves:['R15'],question:'Does R15 work?'})
+  }),env);
+  assert.equal(wiRes.status,200);
+  const wiData=await wiRes.json();
+  assert.equal(wiData.verdict,'Refuted');
+  assert.equal(wiData.scoreDiffFromBest,-4.2);
+  assert.deepEqual(wiData.continuationPv,['D6','C6']);
+});

@@ -1,5 +1,5 @@
 // GoTogether Service Worker — enables PWA installation and offline local play
-const CACHE_NAME = 'gotogether-shell-v4';
+const CACHE_NAME = 'gotogether-shell-v5';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -28,6 +28,7 @@ const APP_SHELL = [
   '/src/joseki-radar.js',
   '/src/joseki-view.js',
   '/src/katago-bridge.js',
+  '/src/coach-llm.js',
   '/src/review-engine.js',
   '/src/review-view.js',
   '/data/sample-review.json',

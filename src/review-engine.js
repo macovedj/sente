@@ -238,6 +238,19 @@ export function createVariationPlayer({ game, moment, initialBranchId = 'best' }
     step = 0;
   }
 
+  function appendCoachReply(replyMoves) {
+    if (!Array.isArray(replyMoves) || !replyMoves.length) return false;
+    const movesList = activeMoves();
+    const prefix = movesList.slice(0, step);
+    const baseId = activeBranchId === 'custom' ? (customBranch?.baseId || branches[0]?.id || 'best') : activeBranchId;
+    const forkStep = activeBranchId === 'custom' ? (customBranch?.forkStep ?? step) : step;
+    customBranch = { baseId, forkStep, moves: [...prefix, ...replyMoves] };
+    activeBranchId = 'custom';
+    // Keep step at the end of the user's moves so clicking Next steps straight into the coach's reply
+    step = prefix.length;
+    return true;
+  }
+
   function getRenderState({ fullBoard = false, showHeatmap = true, showNextHint = true } = {}) {
     const movesList = activeMoves();
     const meta = activeBranchMeta();
@@ -342,6 +355,7 @@ export function createVariationPlayer({ game, moment, initialBranchId = 'best' }
     passMove,
     undoCustom,
     clearCustom,
+    appendCoachReply,
     getRenderState,
   };
 }

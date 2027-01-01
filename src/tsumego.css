@@ -1515,6 +1515,76 @@
 .rev-var-btn.game { background: #f5f3ec; border-color: #ddd8cb; color: #4f483b; }
 .rev-var-btn.explore { background: #fdf6e9; border-color: #ebd3a6; color: #8c5112; }
 
+.rev-gen-bar {
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  display: grid;
+  gap: 8px;
+}
+
+.rev-gen-form,
+.rev-whatif-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.rev-gen-form input,
+.rev-whatif-form input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #fffefb;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.rev-gen-status {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent);
+}
+
+.rev-whatif-box {
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+  border-color: #ebd3a6;
+  background: #fffdf7;
+}
+
+.rev-whatif-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.rev-whatif-head span {
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.rev-whatif-err {
+  margin: 0;
+  font-size: 12px;
+  color: #9c2f27;
+  font-weight: 600;
+}
+
+.rev-whatif-result {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #ede8db;
+}
+
 @media (max-width: 960px) {
   .rev-layout {
     grid-template-columns: 1fr;
