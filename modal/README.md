@@ -1,7 +1,7 @@
 # GoTogether Serverless KataGo GPU + Gemini Coach Setup
 
 This connects GoTogether's **Review** tab and **Ask Coach about Your Variation** button to:
-1. **Modal (L4 GPU)** running **KataGo (`kata1-b18c384nbt`)** — scales to `$0` when idle, easily fits in Modal's `$30/mo` free credit.
+1. **Modal (T4 GPU)** running **KataGo (`kata1-b18c384nbt`)** — scales to `$0` when idle, easily fits in Modal's `$30/mo` free credit.
 2. **Gemini API (`gemini-2.5-flash`)** called directly from Cloudflare Workers (`worker.js`).
 
 ## 1. Deploy KataGo on Modal (~2 minutes)

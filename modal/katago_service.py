@@ -182,7 +182,7 @@ def _select_key_turns(
 
 
 @app.cls(
-    gpu="L4",
+    gpu="T4",
     scaledown_window=120,
     timeout=180,
     secrets=[modal.Secret.from_name("gotogether-katago")],
@@ -391,3 +391,28 @@ class KataGoService:
             }
 
         return api
+
+    @modal.method()
+    def smoke_test(self) -> dict[str, Any]:
+        import time
+        t0 = time.time()
+        res = self.engine.query({
+            "rules": "japanese",
+            "komi": 6.5,
+            "boardXSize": 19,
+            "boardYSize": 19,
+            "moves": [],
+            "analyzeTurns": [0],
+            "maxVisits": 1,
+        }, expected=1)[0]
+        return {
+            "ok": True,
+            "elapsedSec": round(time.time() - t0, 2),
+            "scoreLead": res.get("rootInfo", {}).get("scoreLead"),
+            "model": MODEL_NAME,
+        }
+
+
+@app.local_entrypoint()
+def main():
+    print(KataGoService().smoke_test.remote())
