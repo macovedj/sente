@@ -622,7 +622,9 @@ export default {
               }
               report.poweredBy.llmModel = llmModel;
             }
-          } catch { /* fallback cleanly to deterministic Fact Sheet copy in UI */ }
+          } catch(err) {
+            report.poweredBy.llmError = String(err?.message || 'Gemini request failed').slice(0, 240);
+          }
         }
 
         return json(report);
@@ -691,6 +693,7 @@ export default {
         let verdict = '';
         let explanation = '';
         let llmUsed = null;
+        let llmError = null;
         const llmArgs = {
           game,
           moveNum,
@@ -720,7 +723,9 @@ export default {
               explanation = String(llmRes.explanation || '').slice(0, 800);
               llmUsed = llmModel;
             }
-          } catch { /* fallback below */ }
+          } catch(err) {
+            llmError = String(err?.message || 'Gemini request failed').slice(0, 240);
+          }
         }
         if (!explanation) {
           const fb = deterministicWhatIfFallback(llmArgs);
@@ -744,6 +749,7 @@ export default {
           verdict,
           explanation,
           llmUsed,
+          llmError,
         });
       } catch(error) {
         return json({error: error?.message || 'Could not evaluate this variation right now.'}, 502);

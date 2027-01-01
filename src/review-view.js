@@ -71,7 +71,10 @@ export function createReviewController({ mountEl, getSession = () => null } = {}
     active: false,
     loading: false,
     generating: false,
+    generatingGameId: null,
     generateError: '',
+    recentGames: [],
+    recentLoadedFor: '',
     apiStatus: null, // { katagoConfigured, llmConfigured, model }
     error: '',
     report: null,
@@ -101,9 +104,27 @@ export function createReviewController({ mountEl, getSession = () => null } = {}
     } catch { /* ignore */ }
   }
 
+  async function refreshRecentOgsGames() {
+    const user = getSession()?.user;
+    if (!user?.id) return;
+    const key = String(user.id);
+    if (state.recentLoadedFor === key) return;
+    state.recentLoadedFor = key;
+    try {
+      const res = await fetch(`/api/ogs/history?player_id=${encodeURIComponent(key)}&limit=6`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.games)) {
+        state.recentGames = data.games;
+        if (state.mounted && state.active) renderShell();
+      }
+    } catch { /* ignore */ }
+  }
+
   async function runLiveReview({ ogsGameId = null, sgf = '', playerName = '' } = {}) {
     stopAutoPlay();
     state.generating = true;
+    state.generatingGameId = ogsGameId || null;
     state.generateError = '';
     state.whatIfResult = null;
     state.whatIfError = '';
@@ -121,9 +142,11 @@ export function createReviewController({ mountEl, getSession = () => null } = {}
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Review request failed (${res.status}).`);
       state.generating = false;
+      state.generatingGameId = null;
       loadReportData(data);
     } catch (err) {
       state.generating = false;
+      state.generatingGameId = null;
       state.generateError = err?.message || 'Could not generate review.';
       renderShell();
     }
@@ -468,21 +491,31 @@ export function createReviewController({ mountEl, getSession = () => null } = {}
       <section class="card rev-gen-bar">
         <form id="rev-ogs-form" class="rev-gen-form">
           <label class="sr-only" for="rev-ogs-input">OGS game link or ID</label>
-          <input id="rev-ogs-input" name="game" placeholder="Review any OGS game — paste link or ID (e.g. 93832994)" autocomplete="off" required>
-          <button type="submit" class="button primary" ${state.generating ? 'disabled' : ''}>${state.generating ? 'Analyzing with KataGo…' : 'Generate Review'}</button>
+          <input id="rev-ogs-input" name="game" placeholder="Paste any OGS game URL or ID (e.g. 93834894)" autocomplete="off">
+          <button type="submit" class="button primary" ${state.generating ? 'disabled' : ''}>${state.generating ? 'Analyzing…' : 'Generate Review'}</button>
         </form>
-        ${state.generating ? '<p class="rev-gen-status" role="status">Running 2-pass KataGo GPU analysis &amp; conceptual coaching (~15–25s)…</p>' : ''}
+        ${state.recentGames.length ? `
+          <div class="rev-recent-games">
+            <span class="rev-recent-label">Your recent OGS games:</span>
+            ${state.recentGames.map(rg => `
+              <button type="button" class="rev-recent-pill${Number(r.ogsGameId) === Number(rg.id) ? ' active' : ''}" data-rev-pick-ogs="${rg.id}" ${state.generating ? 'disabled' : ''}>
+                ${escape(rg.name || `OGS #${rg.id}`)} <small>${rg.won ? 'W' : 'L'}</small>
+              </button>
+            `).join('')}
+          </div>` : ''}
+        ${state.generating ? `<p class="rev-gen-status" role="status">Analyzing ${state.generatingGameId ? `OGS #${state.generatingGameId}` : 'game'} with KataGo GPU &amp; Gemini (~10–25s)…</p>` : ''}
         ${state.generateError ? `<p class="rev-whatif-err" role="status">${escape(state.generateError)}</p>` : ''}
       </section>
 
-      <div class="rev-layout">
+      <div class="rev-layout${state.generating ? ' rev-generating' : ''}">
         <section class="rev-stage-col" id="rev-stage-slot" aria-label="Interactive variation board"></section>
 
         <aside class="rev-narrative-col" id="rev-narrative-slot" aria-label="Conceptual review and teachable moments">
           <section class="card rev-summary-card">
-            <div class="rev-summary-eyebrow">BIG-PICTURE COACHING · TARGET: ${escape(r.targetPlayer)} (${escape(r.targetColor)})</div>
+            <div class="rev-summary-eyebrow">BIG-PICTURE COACHING · TARGET: ${escape(r.targetPlayer)} (${escape(r.targetColor)})${r.poweredBy?.llmModel ? ` · ${escape(r.poweredBy.llmModel)}` : ''}</div>
             <h2>${escape(coaching.headline || `Key Conceptual Moments for ${r.targetPlayer}`)}</h2>
             ${coaching.unifyingLesson ? `<p class="rev-lesson">${escape(coaching.unifyingLesson)}</p>` : ''}
+            ${r.poweredBy?.llmError ? `<p class="rev-whatif-err" style="font-size:11.5px">Gemini fallback notice: ${escape(r.poweredBy.llmError)} — showing deterministic KataGo Fact Sheet analysis.</p>` : ''}
             <div class="rev-phase-grid">
               ${['Opening', 'Middlegame', 'Endgame'].map(p => {
                 const st = phases[p] || { moves: 0, totalLoss: 0, avgLoss: 0, bigMistakes: 0 };
@@ -553,9 +586,9 @@ export function createReviewController({ mountEl, getSession = () => null } = {}
     if (e.target.id === 'rev-ogs-form') {
       e.preventDefault();
       const raw = String(new FormData(e.target).get('game') || '').trim();
-      const id = Number(raw.match(/^(?:https:\/\/(?:www\.)?online-go\.com\/game\/)?([1-9]\d{0,11})(?:\/?(?:[?#].*)?)$/)?.[1]);
+      const id = Number(raw.match(/(?:online-go\.com\/game\/|^)([1-9]\d{4,11})(?:[/?#]|$)/i)?.[1]);
       if (!id) {
-        state.generateError = 'Enter a numeric OGS game ID or online-go.com/game link.';
+        state.generateError = 'Paste an OGS game link (e.g. https://online-go.com/game/93834894) or numeric game ID, or click one of your recent games below.';
         renderShell();
         return;
       }
@@ -591,6 +624,12 @@ export function createReviewController({ mountEl, getSession = () => null } = {}
   mountEl.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     if (!btn) return;
+
+    if (btn.dataset.revPickOgs) {
+      const id = Number(btn.dataset.revPickOgs);
+      if (id > 0) void runLiveReview({ ogsGameId: id });
+      return;
+    }
 
     if (btn.dataset.revJump) {
       const idx = Number(btn.dataset.revMoment);
@@ -710,6 +749,7 @@ export function createReviewController({ mountEl, getSession = () => null } = {}
       state.active = true;
       mountEl.classList.remove('tsu-hidden');
       if (!state.apiStatus) void refreshApiStatus();
+      void refreshRecentOgsGames();
       if (!state.report && !state.loading) {
         await loadSampleReview();
       } else {
