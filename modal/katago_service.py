@@ -109,6 +109,9 @@ class _KataGoProcess:
                 results.append(msg)
             return results
 
+    def is_alive(self) -> bool:
+        return self._proc.poll() is None
+
     def close(self):
         try:
             if self._proc.stdin:
@@ -187,24 +190,11 @@ def _select_key_turns(
 class KataGoService:
     @modal.enter()
     def startup(self):
-        import time
-        t0 = time.time()
         cfg_path = "/tmp/analysis.cfg"
         with open(cfg_path, "w", encoding="utf-8") as f:
             f.write(ANALYSIS_CFG)
         self.engine = _KataGoProcess(cfg_path, f"/opt/katago/{MODEL_NAME}")
-        # Warm up CUDA kernels on a tiny 1-visit empty query
-        print("[katago] Running 1-visit CUDA warmup...", flush=True)
-        self.engine.query({
-            "rules": "japanese",
-            "komi": 6.5,
-            "boardXSize": 19,
-            "boardYSize": 19,
-            "moves": [],
-            "analyzeTurns": [0],
-            "maxVisits": 1,
-        }, expected=1)
-        print(f"[katago] Ready in {time.time() - t0:.1f}s", flush=True)
+        print("[katago] Container started; FastAPI ready.", flush=True)
 
     @modal.exit()
     def shutdown(self):
@@ -247,7 +237,34 @@ class KataGoService:
 
         @api.get("/health")
         def health():
-            return {"ok": True, "model": MODEL_NAME}
+            return {
+                "ok": True,
+                "model": MODEL_NAME,
+                "katagoAlive": self.engine.is_alive(),
+            }
+
+        @api.get("/selftest")
+        def selftest():
+            import time
+            t0 = time.time()
+            try:
+                res = self.engine.query({
+                    "rules": "japanese",
+                    "komi": 6.5,
+                    "boardXSize": 19,
+                    "boardYSize": 19,
+                    "moves": [],
+                    "analyzeTurns": [0],
+                    "maxVisits": 1,
+                }, expected=1)[0]
+                return {
+                    "ok": True,
+                    "elapsedSec": round(time.time() - t0, 2),
+                    "scoreLead": res.get("rootInfo", {}).get("scoreLead"),
+                    "model": MODEL_NAME,
+                }
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=str(exc))
 
         @api.post("/analyze")
         def analyze(req: AnalyzeRequest, authorization: str | None = Header(default=None)):
