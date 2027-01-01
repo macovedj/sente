@@ -343,3 +343,90 @@ test('review status, live POST /api/review, and POST /api/review/whatif integrat
   assert.equal(wiData.scoreDiffFromBest,-4.2);
   assert.deepEqual(wiData.continuationPv,['D6','C6']);
 });
+
+test('active games endpoint enriches live and correspondence metadata and prioritizes your turn',async t=>{
+  t.mock.method(globalThis,'fetch',async (url)=>{
+    switch(new URL(url).pathname) {
+      case '/oauth2/token/':
+        return Response.json({access_token:'test-access-token',expires_in:1200});
+      case '/api/v1/me':
+        return Response.json({id:99,username:'go-player'});
+      case '/api/v1/ui/overview':
+        return Response.json({
+          active_games:[
+            {
+              id:100,
+              name:'Waiting Live Match',
+              width:19,
+              height:19,
+              ranked:true,
+              phase:'play',
+              time_per_move:30,
+              player_to_move:200,
+              black:{id:99,username:'go-player',ranking:22.4},
+              white:{id:200,username:'rival',ranking:23.1},
+              move_number:45
+            },
+            {
+              id:101,
+              name:'Daily Correspondence',
+              json:{
+                width:19,
+                height:19,
+                ranked:false,
+                phase:'play',
+                time_control:{speed:'correspondence',per_move:86400},
+                clock:{current_player:99},
+                players:{
+                  black:{id:300,username:'friend',ranking:20.0},
+                  white:{id:99,username:'go-player',ranking:22.4}
+                },
+                moves:[[3,3],[15,15],[3,15]]
+              }
+            },
+            {
+              id:102,
+              name:'Waiting Correspondence',
+              width:13,
+              height:13,
+              time_per_move:86400,
+              player_to_move:400,
+              black:{id:400,username:'other'},
+              white:{id:99,username:'go-player'}
+            }
+          ]
+        });
+      default:
+        throw new Error(`Unexpected URL: ${url}`);
+    }
+  });
+  const login=await worker.fetch(request('/api/ogs/login'),env);
+  const state=new URL(login.headers.get('location')).searchParams.get('state');
+  const nonce=login.headers.getSetCookie()[0].split(';')[0];
+  const cb=await worker.fetch(request(`/api/ogs/callback?code=abc&state=${state}`,{headers:{cookie:nonce}}),env);
+  const cookie=cb.headers.getSetCookie().find(c=>c.startsWith('gotogether_session=')).split(';')[0];
+  const res=await worker.fetch(request('/api/ogs/games',{headers:{cookie}}),env);
+  assert.equal(res.status,200);
+  const {games}=await res.json();
+  assert.equal(games.length,3);
+  // 101 is your turn + correspondence -> sorted first
+  assert.equal(games[0].id,101);
+  assert.equal(games[0].isYourTurn,true);
+  assert.equal(games[0].correspondence,true);
+  assert.equal(games[0].speed,'correspondence');
+  assert.equal(games[0].yourColor,'W');
+  assert.equal(games[0].moveCount,3);
+  assert.equal(games[0].ranked,false);
+  // 102 is waiting + correspondence -> sorted ahead of waiting live
+  assert.equal(games[1].id,102);
+  assert.equal(games[1].isYourTurn,false);
+  assert.equal(games[1].correspondence,true);
+  assert.equal(games[1].width,13);
+  // 100 is waiting + live
+  assert.equal(games[2].id,100);
+  assert.equal(games[2].isYourTurn,false);
+  assert.equal(games[2].correspondence,false);
+  assert.equal(games[2].yourColor,'B');
+  assert.equal(games[2].moveCount,45);
+  assert.equal(games[2].ranked,true);
+});

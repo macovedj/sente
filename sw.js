@@ -1,5 +1,5 @@
 // GoTogether Service Worker — enables PWA installation and offline local play
-const CACHE_NAME = 'gotogether-shell-v9';
+const CACHE_NAME = 'gotogether-shell-v10';
 const APP_SHELL = [
   '/',
   '/index.html',

@@ -837,7 +837,44 @@ export default {
       }
       const data=await getOgs('/api/v1/ui/overview',session.access);
       if(!Array.isArray(data.active_games)) throw new Error('Missing active games');
-      return json({games:data.active_games.flatMap(game=>{const id=Number(game.id ?? game.game_id);return Number.isSafeInteger(id)&&id>0?[{id,name:String(game.name||game.game_name||`Game #${id}`).slice(0,160)}]:[];})});
+      const uid=Number(session.user.id);
+      const games=data.active_games.flatMap(game=>{
+        const id=Number(game.id ?? game.game_id);
+        if(!Number.isSafeInteger(id)||id<=0) return [];
+        const entry={id,name:String(game.name||game.game_name||`Game #${id}`).slice(0,160)};
+        const j=game.json&&typeof game.json==='object'?game.json:null;
+        const w=Number(game.width ?? j?.width);
+        const h=Number(game.height ?? j?.height);
+        if(Number.isInteger(w)&&w>0) entry.width=w;
+        if(Number.isInteger(h)&&h>0) entry.height=h;
+        const bSrc=game.black ?? j?.players?.black ?? game.players?.black;
+        const wSrc=game.white ?? j?.players?.white ?? game.players?.white;
+        const packPlayer=p=>p&&typeof p==='object'&&(p.username||p.name||p.id)?{
+          ...(Number.isSafeInteger(Number(p.id))?{id:Number(p.id)}:{}),
+          ...(typeof (p.username||p.name)==='string'?{username:String(p.username||p.name).slice(0,64)}:{}),
+          ...(Number.isFinite(Number(p.ranking ?? p.rank))?{ranking:Number(p.ranking ?? p.rank)}:{})
+        }:null;
+        const black=packPlayer(bSrc), white=packPlayer(wSrc);
+        if(black) entry.black=black;
+        if(white) entry.white=white;
+        if(black?.id===uid) entry.yourColor='B';
+        else if(white?.id===uid) entry.yourColor='W';
+        const turnPlayer=Number(j?.clock?.current_player ?? game.player_to_move ?? game.current_player);
+        if(Number.isSafeInteger(turnPlayer)&&turnPlayer>0) entry.isYourTurn=turnPlayer===uid;
+        const speedStr=String(j?.time_control?.speed ?? game.speed ?? '').toLowerCase();
+        const tpm=Number(game.time_per_move ?? j?.time_control?.per_move ?? j?.time_control?.time_increment ?? 0);
+        if(speedStr==='correspondence'||tpm>=3600) { entry.correspondence=true; entry.speed='correspondence'; }
+        else if(speedStr==='blitz'||speedStr==='live'||speedStr==='rapid') { entry.correspondence=false; entry.speed=speedStr; }
+        else if(game.time_per_move!==undefined||j?.time_control) { entry.correspondence=false; entry.speed='live'; }
+        const phase=game.phase ?? j?.phase;
+        if(typeof phase==='string'&&phase) entry.phase=phase.slice(0,32);
+        const moveCount=Array.isArray(j?.moves)?j.moves.length:(Number.isInteger(Number(game.move_number))?Number(game.move_number):null);
+        if(moveCount!==null) entry.moveCount=moveCount;
+        if(typeof (game.ranked ?? j?.ranked)==='boolean') entry.ranked=Boolean(game.ranked ?? j?.ranked);
+        return [entry];
+      });
+      games.sort((a,b)=>Number(Boolean(b.isYourTurn))-Number(Boolean(a.isYourTurn))||Number(Boolean(b.correspondence))-Number(Boolean(a.correspondence))||a.id-b.id);
+      return json({games});
     } catch { return json({error:'OGS did not return the requested data. Try reconnecting or open the game on OGS.'},502); }
   }
 };

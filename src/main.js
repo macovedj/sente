@@ -39,10 +39,11 @@ const promptedReviews = new Set();
 const detectCoarsePointer = () => Boolean(typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || window.innerWidth <= 820));
 const state = {
   size:19, localMoves:[...opening], localGameId:newLocalGameId(), localStartedAt:Date.now(),
-  review:null, online:null, session:null, notice:'', mode:'play',
+  review:null, online:null, session:null, notice:'', mode:'home',
   confirmMove: loadConfirmMovePref({ coarsePointer: detectCoarsePointer(), narrowViewport: typeof window !== 'undefined' && window.innerWidth <= 820 }),
   pendingMove: null,
 };
+const activeGamesUi = { loading:false, error:'', games:[], filter:'all', loadedFor:null, checked:false };
 const historyUi = {filter:'all', selectedId:null, scanningGameId:null, scanStatus:'', lastSyncSig:''};
 const match = {phase:'idle', message:'', userId:null, watcher:null};
 const fetchJosekiPosition = createJosekiFetcher();
@@ -81,11 +82,11 @@ try {
 let local = localPosition(state.size,state.localMoves);
 const app = document.querySelector('#app');
 app.innerHTML = `<header class="top"><div class="top-inner">
-  <a class="brand" href="/" aria-label="GoTogether home"><span>${icon('board')}</span>GoTogether<span class="brand-dot">.</span></a>
-  <nav aria-label="Main navigation"><button class="nav-active" data-action="local">${icon('board')} Practice Board</button><button data-action="online">${icon('globe')} Online</button><button data-action="friends">Friends</button><button data-action="history">${icon('history')} History <span id="nav-history-pill" class="nav-pill" hidden>0</span></button><button data-action="tsumego">${icon('puzzle')} Tsumego</button><button data-action="joseki">${icon('book')} Joseki</button><button data-action="review">${icon('layers')} Review</button></nav>
+  <a class="brand" href="/" data-action="home" aria-label="GoTogether home"><span>${icon('board')}</span>GoTogether<span class="brand-dot">.</span></a>
+  <nav aria-label="Main navigation"><button class="nav-active" data-action="home">${icon('globe')} Active Games <span id="nav-active-pill" class="nav-pill" hidden>0</span></button><button data-action="local">${icon('board')} Practice Board</button><button data-action="friends">Friends</button><button data-action="history">${icon('history')} History <span id="nav-history-pill" class="nav-pill" hidden>0</span></button><button data-action="tsumego">${icon('puzzle')} Tsumego</button><button data-action="joseki">${icon('book')} Joseki</button><button data-action="review">${icon('layers')} Review</button></nav>
   <button class="button outline connect" data-action="online">${icon('globe')} <span id="account-label">Connect OGS</span></button>
 </div></header>
-<main class="layout"><div id="play-view"><div class="intro"><div><div class="eyebrow"><span></span> PLAY &amp; STUDY TOGETHER</div><h1>Play Go<span>.</span></h1><p>Play together locally or on OGS, with friends and live tsumego.</p></div><div class="intro-actions"><button id="install-app" class="button outline" data-action="install-app" hidden>Install app</button><button class="button outline" data-action="friends">Play a friend</button><button class="button primary find-match-hero" data-action="online">${icon('globe')} Find a match</button></div></div>
+<main class="layout"><div id="home-view"></div><div id="play-view" class="tsu-hidden"><div class="intro"><div><div class="eyebrow"><span></span> PLAY &amp; STUDY TOGETHER</div><h1>Play Go<span>.</span></h1><p>Play together locally or on OGS, with friends and live tsumego.</p></div><div class="intro-actions"><button class="button outline" data-action="home">← Active Games</button><button class="button outline" data-action="friends">Play a friend</button><button class="button primary find-match-hero" data-action="online">${icon('globe')} Find a match</button></div></div>
 <div class="workspace"><section class="board-column" aria-label="Go board"><div class="board-shell" id="board"></div><div id="confirm-bar" class="confirm-bar" hidden></div><div class="board-caption"><span>${icon('board')} <span id="board-meta"></span></span><span>${icon('info')} <span id="board-hint"></span></span></div></section><aside class="sidebar" aria-label="Game information"><div class="sidebar" id="sidebar"></div><section id="live-tsumego" class="card live-tsumego" aria-labelledby="live-tsumego-title"></section><section id="game-chat" class="card" aria-labelledby="game-chat-title" hidden><h3 id="game-chat-title">Game chat</h3><div class="chat-log" role="log" aria-label="Game messages" tabindex="0"></div><p class="chat-empty">No messages yet.</p><form id="send-chat"><label class="sr-only" for="chat-draft">Message to your opponent</label><div class="inline"><input id="chat-draft" name="message" maxlength="${maxChatLength}" placeholder="Write a message…" autocomplete="off" required><button class="button primary" type="submit">Send</button></div></form><p class="chat-status" role="status"></p></section></aside></div></div><div id="history-view" class="tsu-hidden"></div><div id="tsumego-view" class="tsu-hidden"></div><div id="joseki-view" class="tsu-hidden"></div><div id="review-view" class="tsu-hidden"></div>
 <footer><span>GOTOGETHER <b>·</b> GO / BADUK / WEIQI</span><a href="${OGS}" target="_blank" rel="noreferrer">Online Go Server ${icon('external')}</a></footer></main>
 <section id="friend-call" class="card" aria-labelledby="call-title" hidden><h2 id="call-title">Friend call</h2><p data-call-status role="status"></p><div class="call-videos"><video data-call-remote autoplay playsinline hidden></video><video data-call-local autoplay playsinline muted hidden></video><audio data-call-audio autoplay></audio></div><div class="match-submit"><button class="button primary" data-call-action="accept" hidden>Accept</button><button class="button outline" data-call-action="mute" hidden>Mute</button><button class="button outline" data-call-action="end">Hang up</button></div></section>
@@ -104,43 +105,233 @@ const chatSend = chatPanel.querySelector('button');
 const board = document.querySelector('#board');
 const confirmBar = document.querySelector('#confirm-bar');
 const label = document.querySelector('#account-label');
-const installBtn = document.querySelector('#install-app');
 let deferredInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
   deferredInstallPrompt = event;
-  if (installBtn) installBtn.hidden = false;
+  if (state.mode === 'home') renderHome();
 });
 window.addEventListener('appinstalled', () => {
   deferredInstallPrompt = null;
-  if (installBtn) installBtn.hidden = true;
+  if (state.mode === 'home') renderHome();
 });
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }, { once: true });
 }
+const homeView = document.querySelector('#home-view');
 const playView = document.querySelector('#play-view');
 const historyView = document.querySelector('#history-view');
 const tsumegoView = document.querySelector('#tsumego-view');
 const josekiView = document.querySelector('#joseki-view');
 const reviewView = document.querySelector('#review-view');
+const navActivePill = document.querySelector('#nav-active-pill');
 const navHistoryPill = document.querySelector('#nav-history-pill');
 const tsumego = createTsumegoController({ mountEl: tsumegoView, getSession: () => state.session, getHistoryGames: () => gameHistory.list() });
 const joseki = createJosekiController({ mountEl: josekiView });
 const reviewCtrl = createReviewController({ mountEl: reviewView, getSession: () => state.session });
+function updateActiveGamesBadge() {
+  if (!navActivePill) return;
+  const total = activeGamesUi.games.length;
+  const yourTurn = activeGamesUi.games.filter(g => g.isYourTurn).length;
+  navActivePill.textContent = String(yourTurn || total);
+  navActivePill.hidden = total === 0;
+  navActivePill.classList.toggle('nav-pill-turn', yourTurn > 0);
+  navActivePill.title = yourTurn
+    ? `${yourTurn} ${yourTurn === 1 ? 'game' : 'games'} awaiting your move (${total} active)`
+    : `${total} active OGS ${total === 1 ? 'game' : 'games'}`;
+}
+async function loadActiveGames({ force = false } = {}) {
+  const uid = state.session?.user?.id ?? null;
+  if (!uid) {
+    activeGamesUi.games = [];
+    activeGamesUi.loadedFor = null;
+    activeGamesUi.loading = false;
+    activeGamesUi.error = '';
+    activeGamesUi.checked = true;
+    updateActiveGamesBadge();
+    if (state.mode === 'home') renderHome();
+    return;
+  }
+  if (!force && activeGamesUi.loadedFor === uid && activeGamesUi.checked && !activeGamesUi.error) {
+    if (state.mode === 'home') renderHome();
+    return;
+  }
+  activeGamesUi.loading = true;
+  activeGamesUi.error = '';
+  if (state.mode === 'home') renderHome();
+  try {
+    const { games } = await api('/api/ogs/games');
+    if (state.session?.user?.id !== uid) return;
+    activeGamesUi.games = Array.isArray(games) ? games : [];
+    activeGamesUi.loadedFor = uid;
+    activeGamesUi.checked = true;
+    activeGamesUi.error = '';
+  } catch (error) {
+    if (state.session?.user?.id !== uid) return;
+    activeGamesUi.error = error.message || 'Could not load your active OGS games.';
+    activeGamesUi.checked = true;
+  } finally {
+    if (state.session?.user?.id === uid) {
+      activeGamesUi.loading = false;
+      updateActiveGamesBadge();
+      if (state.mode === 'home') renderHome();
+    }
+  }
+}
+function formatActivePlayer(player, fallback, isYou) {
+  const name = player?.username || fallback;
+  const rank = player ? ogsRank(player) : null;
+  return `${escape(name)}${rank ? ` <small>${escape(rank)}</small>` : ''}${isYou ? ' <small class="home-you">(you)</small>' : ''}`;
+}
+function renderHome() {
+  const user = state.session?.user || null;
+  const configured = Boolean(state.session?.configured);
+  const games = activeGamesUi.games;
+  const yourTurnCount = games.filter(g => g.isYourTurn).length;
+  const corrCount = games.filter(g => g.correspondence === true).length;
+  const liveCount = games.filter(g => g.correspondence === false).length;
+  const filtered = games.filter(g => {
+    if (activeGamesUi.filter === 'turn') return Boolean(g.isYourTurn);
+    if (activeGamesUi.filter === 'correspondence') return g.correspondence === true;
+    if (activeGamesUi.filter === 'live') return g.correspondence === false;
+    return true;
+  });
+
+  const installBtnHtml = deferredInstallPrompt
+    ? '<button id="install-app" class="button outline" data-action="install-app">Install app</button>'
+    : '';
+
+  let mainBody = '';
+  if (user) {
+    const toolbar = `
+      <div class="home-toolbar">
+        <div class="hist-filter-row" role="tablist" aria-label="Filter active games">
+          <button type="button" class="hist-filter${activeGamesUi.filter === 'all' ? ' active' : ''}" data-home-filter="all">All (${games.length})</button>
+          <button type="button" class="hist-filter${activeGamesUi.filter === 'turn' ? ' active' : ''}${yourTurnCount ? ' has-turn' : ''}" data-home-filter="turn">Your turn (${yourTurnCount})</button>
+          <button type="button" class="hist-filter${activeGamesUi.filter === 'correspondence' ? ' active' : ''}" data-home-filter="correspondence">Correspondence (${corrCount})</button>
+          <button type="button" class="hist-filter${activeGamesUi.filter === 'live' ? ' active' : ''}" data-home-filter="live">Live (${liveCount})</button>
+        </div>
+        <div class="home-toolbar-right">
+          <span class="home-signed-in">Signed in as <strong>${escape(user.username)}</strong></span>
+          <button type="button" class="button outline home-refresh-btn" data-action="refresh-active-games" ${activeGamesUi.loading ? 'disabled' : ''}>${activeGamesUi.loading ? 'Refreshing…' : 'Refresh'}</button>
+        </div>
+      </div>
+    `;
+    let cardsHtml = '';
+    if (activeGamesUi.loading && !games.length) {
+      cardsHtml = '<div class="card home-empty-card"><p>Loading your active OGS live and correspondence games…</p></div>';
+    } else if (activeGamesUi.error && !games.length) {
+      cardsHtml = `<div class="card home-empty-card"><p>${escape(activeGamesUi.error)}</p><div class="home-empty-actions"><button type="button" class="button primary" data-action="refresh-active-games">Try again</button><button type="button" class="button outline" data-action="online">OGS options</button></div></div>`;
+    } else if (filtered.length) {
+      cardsHtml = `<div class="home-games-grid">${filtered.map(g => {
+        const sizeLabel = g.width && g.height ? `${g.width}×${g.height}` : '';
+        const speedLabel = g.correspondence === true
+          ? 'Correspondence'
+          : g.speed === 'blitz' ? 'Blitz'
+          : g.speed === 'rapid' ? 'Rapid'
+          : g.correspondence === false ? 'Live' : '';
+        const hasPlayers = Boolean(g.black || g.white);
+        return `<article class="card home-game-card${g.isYourTurn ? ' your-turn' : ''}">
+          <div class="home-game-badges">
+            ${g.isYourTurn === true ? '<span class="home-pill turn">Your turn</span>' : g.isYourTurn === false ? '<span class="home-pill">Waiting</span>' : ''}
+            ${speedLabel ? `<span class="home-pill ${g.correspondence ? 'corr' : 'live'}">${escape(speedLabel)}</span>` : ''}
+            ${sizeLabel ? `<span class="home-pill">${escape(sizeLabel)}</span>` : ''}
+            ${Number.isInteger(g.moveCount) ? `<span class="home-pill">Move ${g.moveCount}</span>` : ''}
+            ${g.ranked ? '<span class="home-pill">Ranked</span>' : ''}
+          </div>
+          <h2 class="home-game-title">${escape(g.name || `Game #${g.id}`)}</h2>
+          ${hasPlayers ? `<div class="home-game-players">
+            <span><i class="stone black"></i> ${formatActivePlayer(g.black, 'Black', g.yourColor === 'B')}</span>
+            <span class="home-vs">vs</span>
+            <span><i class="stone white"></i> ${formatActivePlayer(g.white, 'White', g.yourColor === 'W')}</span>
+          </div>` : `<div class="home-game-players"><span>OGS game #${Number(g.id)}</span></div>`}
+          <div class="home-game-actions">
+            <button type="button" class="button ${g.isYourTurn ? 'primary' : 'outline'}" data-game="${Number(g.id)}">Open &amp; Play ${icon('arrow')}</button>
+            <a class="icon-link" href="${OGS}/game/${Number(g.id)}" target="_blank" rel="noreferrer" title="Open on OGS" aria-label="Open game #${Number(g.id)} on OGS">${icon('external')}</a>
+          </div>
+        </article>`;
+      }).join('')}</div>`;
+    } else if (games.length) {
+      cardsHtml = `<div class="card home-empty-card"><p>No active games match this filter.</p><div class="home-empty-actions"><button type="button" class="button outline" data-home-filter="all">Show all ${games.length} active games</button></div></div>`;
+    } else {
+      cardsHtml = `<div class="card home-empty-card">
+        <h3>No active games right now</h3>
+        <p>Start a live or correspondence match on OGS, challenge a friend, or warm up on the practice board.</p>
+        <div class="home-empty-actions">
+          <button type="button" class="button primary" data-action="online">${icon('globe')} Find a match</button>
+          <button type="button" class="button outline" data-action="friends">Play a friend</button>
+          <button type="button" class="button outline" data-action="local">${icon('board')} Practice Board</button>
+        </div>
+      </div>`;
+    }
+    mainBody = `${toolbar}${activeGamesUi.error && games.length ? `<p class="notice" role="status">${escape(activeGamesUi.error)}</p>` : ''}${cardsHtml}`;
+  } else if (!activeGamesUi.checked && state.session === null) {
+    mainBody = '<div class="card home-empty-card"><p>Checking your OGS connection…</p></div>';
+  } else {
+    mainBody = `
+      <section class="card home-connect-card">
+        <div class="home-connect-copy">
+          <span class="tag"><i></i>LIVE &amp; CORRESPONDENCE</span>
+          <h2>Your active OGS games, front and center</h2>
+          <p>Connect your Online Go Server account to jump directly into correspondence turns and live matches without digging through menus.</p>
+        </div>
+        <div class="home-connect-actions">
+          ${configured
+            ? `<a class="button primary find-match-hero" href="/api/ogs/login">${icon('globe')} Connect OGS account</a>`
+            : `<button type="button" class="button primary find-match-hero" data-action="online">${icon('globe')} Find a match</button>`}
+          <button type="button" class="button outline" data-action="local">${icon('board')} Open Practice Board</button>
+        </div>
+      </section>
+    `;
+  }
+
+  homeView.innerHTML = `
+    <div class="intro">
+      <div>
+        <div class="eyebrow"><span></span> ONLINE GO SERVER · LIVE &amp; CORRESPONDENCE</div>
+        <h1>Active Games<span>.</span></h1>
+        <p>${user ? 'Jump straight into your correspondence turns and live games on OGS.' : 'See your live and correspondence OGS games right here, or study on the practice board.'}</p>
+      </div>
+      <div class="intro-actions">
+        ${installBtnHtml}
+        <button class="button outline" data-action="friends">Play a friend</button>
+        <button class="button primary find-match-hero" data-action="online">${icon('globe')} Find a match</button>
+      </div>
+    </div>
+    ${mainBody}
+    <section class="card home-quickbar">
+      <form id="home-open-game" class="home-open-form">
+        <label for="home-game-id">Open any OGS game by link or ID</label>
+        <div class="inline">
+          <input id="home-game-id" name="game" required placeholder="https://online-go.com/game/… or game ID">
+          <button class="button outline" type="submit">Open</button>
+        </div>
+        <small id="home-game-error" role="status"></small>
+      </form>
+      <div class="home-shortcuts">
+        <button type="button" class="button outline" data-action="local">${icon('board')} Practice Board</button>
+        <button type="button" class="button outline" data-action="tsumego">${icon('puzzle')} Tsumego</button>
+        <button type="button" class="button outline" data-action="review">${icon('layers')} AI Review</button>
+      </div>
+    </section>
+  `;
+}
 function setMode(mode) {
   state.mode = mode;
   document.querySelectorAll('.top nav button').forEach(b => {
     const active =
+      (mode === 'home' && b.dataset.action === 'home') ||
       (mode === 'tsumego' && b.dataset.action === 'tsumego') ||
       (mode === 'joseki' && b.dataset.action === 'joseki') ||
       (mode === 'review' && b.dataset.action === 'review') ||
       (mode === 'history' && b.dataset.action === 'history') ||
       (mode === 'play' && !state.online && b.dataset.action === 'local') ||
-      (mode === 'play' && state.online && b.dataset.action === 'online');
+      (mode === 'play' && state.online && b.dataset.action === 'home');
     b.classList.toggle('nav-active', active);
   });
+  homeView.classList.toggle('tsu-hidden', mode !== 'home');
   playView.classList.toggle('tsu-hidden', mode !== 'play');
   historyView.classList.toggle('tsu-hidden', mode !== 'history');
   if (mode === 'tsumego') {
@@ -160,6 +351,7 @@ function setMode(mode) {
     joseki.deactivate();
     reviewCtrl.deactivate();
   }
+  if (mode === 'home') renderHome();
   if (mode === 'history') renderHistory();
 }
 function openMatchedTsumego(item, { from = 'play' } = {}) {
@@ -168,6 +360,7 @@ function openMatchedTsumego(item, { from = 'play' } = {}) {
   document.querySelectorAll('.top nav button').forEach(b => {
     b.classList.toggle('nav-active', b.dataset.action === 'tsumego');
   });
+  homeView.classList.add('tsu-hidden');
   playView.classList.add('tsu-hidden');
   historyView.classList.add('tsu-hidden');
   joseki.deactivate();
@@ -183,6 +376,7 @@ function openMatchedJoseki(finding, { from = 'play' } = {}) {
   document.querySelectorAll('.top nav button').forEach(b => {
     b.classList.toggle('nav-active', b.dataset.action === 'joseki');
   });
+  homeView.classList.add('tsu-hidden');
   playView.classList.add('tsu-hidden');
   historyView.classList.add('tsu-hidden');
   tsumego.deactivate();
@@ -1198,7 +1392,8 @@ function startMatch(preferences, resume=false) {
             resetMatch(userId);
             openGame(update.gameId);
           } else {
-            document.querySelector('#announcement').textContent='OGS match found. Open the match from the sidebar.';
+            document.querySelector('#announcement').textContent='OGS match found. Open the match from Active Games.';
+            void loadActiveGames({ force: true });
           }
         }
       }});
@@ -1211,6 +1406,17 @@ async function session() {
   if (data.user?.username) tsumego.syncSessionUser(data.user.username);
   const userId = data.user?.id ?? null;
   if(match.userId!==userId) resetMatch(userId);
+  if (userId) {
+    void loadActiveGames();
+  } else {
+    activeGamesUi.games = [];
+    activeGamesUi.loadedFor = null;
+    activeGamesUi.loading = false;
+    activeGamesUi.error = '';
+    activeGamesUi.checked = true;
+    updateActiveGamesBadge();
+    if (state.mode === 'home') renderHome();
+  }
   return data;
 }
 function matchPanel() {
@@ -1335,7 +1541,15 @@ async function onlineDialog() {
       } catch { /* ignore an invalid saved request */ }
     }
     const target = document.querySelector('#ogs-games');
-    try { const {games} = await api('/api/ogs/games'); target.innerHTML = games.length ? games.map(g=>`<button data-game="${Number(g.id)}">${escape(g.name || `Game #${g.id}`)} ${icon('arrow')}</button>`).join('') : 'No active games.'; }
+    try {
+      const {games} = await api('/api/ogs/games');
+      activeGamesUi.games = Array.isArray(games) ? games : [];
+      activeGamesUi.loadedFor = s.user.id;
+      activeGamesUi.checked = true;
+      updateActiveGamesBadge();
+      if (state.mode === 'home') renderHome();
+      target.innerHTML = games.length ? games.map(g=>`<button data-game="${Number(g.id)}"><span>${escape(g.name || `Game #${g.id}`)}${g.correspondence?' <small class="ogs-game-tag">Corr</small>':''}${g.isYourTurn?' <small class="ogs-game-tag turn">Your turn</small>':''}</span> ${icon('arrow')}</button>`).join('') : 'No active games.';
+    }
     catch(error) { target.textContent = error.message; }
   }
 }
@@ -1574,13 +1788,27 @@ app.addEventListener('submit',e=>{
     } catch(error) { setMatchUpdate({phase:'error',message:error.message}); }
     return;
   }
-  if(e.target.id!=='open-game') return;
+  if(e.target.id!=='open-game' && e.target.id!=='home-open-game') return;
   e.preventDefault(); const value=new FormData(e.target).get('game').trim();
   const id=Number(value.match(/^(?:https:\/\/(?:www\.)?online-go\.com\/game\/)?([1-9]\d{0,11})(?:\/?(?:[?#].*)?)$/)?.[1]);
-  if(id) openGame(id); else document.querySelector('#game-error').textContent='Enter a numeric game ID or an online-go.com/game link.';
+  const errEl = e.target.id === 'home-open-game' ? document.querySelector('#home-game-error') : document.querySelector('#game-error');
+  if(id) { if (errEl) errEl.textContent = ''; openGame(id); }
+  else if (errEl) errEl.textContent='Enter a numeric game ID or an online-go.com/game link.';
 });
 app.addEventListener('click',async e=>{
+  const brandLink = e.target.closest('a.brand[data-action="home"]');
+  if (brandLink) {
+    e.preventDefault();
+    setMode('home');
+    if (state.session?.user) void loadActiveGames({ force: true });
+    return;
+  }
   const el=e.target.closest('button'); if(!el) return;
+  if(el.dataset.homeFilter) {
+    activeGamesUi.filter = el.dataset.homeFilter;
+    renderHome();
+    return;
+  }
   if(el.dataset.point && el.getAttribute('aria-disabled')!=='true') {
     const p=el.dataset.point; handleBoardPoint(...p.split(',').map(Number));
     if(e.detail===0) board.querySelector(`[data-point="${p}"]`)?.focus();
@@ -1748,6 +1976,13 @@ app.addEventListener('click',async e=>{
       }
       render();
       break;
+    case 'home':
+      setMode('home');
+      if (state.session?.user) void loadActiveGames({ force: true });
+      break;
+    case 'refresh-active-games':
+      void loadActiveGames({ force: true });
+      break;
     case 'local': setMode('play'); leaveOnline(); setMode('play'); break;
     case 'online': onlineDialog(); break;
     case 'friends': friendsDialog(); break;
@@ -1786,7 +2021,7 @@ app.addEventListener('click',async e=>{
       if (deferredInstallPrompt) {
         const promptEvent = deferredInstallPrompt;
         deferredInstallPrompt = null;
-        if (installBtn) installBtn.hidden = true;
+        if (state.mode === 'home') renderHome();
         try {
           await promptEvent.prompt();
           await promptEvent.userChoice;
@@ -1801,7 +2036,7 @@ app.addEventListener('click',async e=>{
     case 'undo': state.pendingMove = null; state.localMoves.pop(); local=localPosition(state.size,state.localMoves);save();notice(''); break;
     case 'pass': submit(-1,-1); break;
     case 'resign': if(state.online&&isPlayer()&&confirm('Resign this OGS game?')) sendMove(state.online,'game/resign'); break;
-    case 'logout': try { await calls.hangUp(); await api('/api/ogs/logout',{method:'POST'});calls.setAccount(null);state.session=null;resetMatch();label.textContent='Connect OGS';leaveOnline();onlineDialog(); } catch(error) { modal('Play on OGS',`<p>${escape(error.message)}</p>`); } break;
+    case 'logout': try { await calls.hangUp(); await api('/api/ogs/logout',{method:'POST'});calls.setAccount(null);state.session=null;resetMatch();label.textContent='Connect OGS';activeGamesUi.games=[];activeGamesUi.loadedFor=null;activeGamesUi.checked=true;updateActiveGamesBadge();leaveOnline();if(state.mode==='home') renderHome();onlineDialog(); } catch(error) { modal('Play on OGS',`<p>${escape(error.message)}</p>`); } break;
   }
 });
 board.addEventListener('keydown',e=>{
@@ -1824,8 +2059,12 @@ document.addEventListener('keydown', e => {
   }
 });
 render();
+setMode('home');
 updateHistoryBadge();
-session().catch(()=>{});
+session().catch(()=>{
+  activeGamesUi.checked = true;
+  if (state.mode === 'home') renderHome();
+});
 const authStatus = new URLSearchParams(location.search).get('ogs');
 if(authStatus) {
   historyReplace();
@@ -1843,9 +2082,11 @@ if(authStatus) {
     ['profile-forbidden','OGS issued an access token but refused to let it read your profile.'],
     ['profile-unavailable','OGS issued an access token, but the Worker could not read your OGS profile.']
   ]);
-  onlineDialog().then(()=>{
-    const error = dialog.querySelector('#game-error');
-    if(authStatus!=='connected' && dialog.open && error) error.textContent=messages.get(authStatus) || 'OGS sign-in could not be completed. Please try again.';
-  });
+  if (authStatus !== 'connected') {
+    onlineDialog().then(()=>{
+      const error = dialog.querySelector('#game-error');
+      if(dialog.open && error) error.textContent=messages.get(authStatus) || 'OGS sign-in could not be completed. Please try again.';
+    });
+  }
 }
 function historyReplace() { window.history.replaceState(null,'',location.pathname); }
