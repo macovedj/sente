@@ -32,7 +32,7 @@ MODEL_URL = (
 
 ANALYSIS_CFG = """
 logSearchInfo = false
-logToStderr = false
+logToStderr = true
 reportAnalysisWinratesAs = BLACK
 numAnalysisThreads = 2
 numSearchThreadsPerAnalysisThread = 8
@@ -46,7 +46,7 @@ image = (
     modal.Image.from_registry(
         "nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04", add_python="3.11"
     )
-    .apt_install("curl", "unzip", "libzip4")
+    .apt_install("curl", "unzip", "libzip4", "ca-certificates")
     .pip_install("fastapi[standard]>=0.115.0", "pydantic>=2.0.0")
     .run_commands(
         "mkdir -p /opt/katago",
@@ -54,6 +54,7 @@ image = (
         "unzip -q /tmp/katago.zip -d /opt/katago",
         "chmod +x /opt/katago/katago",
         "rm -f /tmp/katago.zip",
+        "/opt/katago/katago version",
         f"curl -fsSL '{MODEL_URL}' -o /opt/katago/{MODEL_NAME}",
     )
 )
@@ -67,11 +68,12 @@ class _KataGoProcess:
     def __init__(self, cfg_path: str, model_path: str):
         self._lock = threading.Lock()
         self._seq = 0
+        print("[katago] Spawning katago analysis process...", flush=True)
         self._proc = subprocess.Popen(
             ["/opt/katago/katago", "analysis", "-config", cfg_path, "-model", model_path],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=None,  # Stream directly to Modal container logs (never deadlock pipe)
             text=True,
             bufsize=1,
         )
@@ -89,10 +91,13 @@ class _KataGoProcess:
             while len(results) < expected:
                 line = self._proc.stdout.readline()
                 if not line:
-                    err = self._proc.stderr.read() if self._proc.stderr else ""
-                    raise RuntimeError(f"KataGo process exited unexpectedly: {err[-400:]}")
+                    code = self._proc.poll()
+                    raise RuntimeError(f"KataGo process exited unexpectedly (code={code})")
                 line = line.strip()
                 if not line:
+                    continue
+                if not line.startswith("{"):
+                    print(f"[katago stdout] {line}", flush=True)
                     continue
                 msg = json.loads(line)
                 if msg.get("id") != qid:
@@ -180,11 +185,14 @@ def _select_key_turns(
 class KataGoService:
     @modal.enter()
     def startup(self):
+        import time
+        t0 = time.time()
         cfg_path = "/tmp/analysis.cfg"
         with open(cfg_path, "w", encoding="utf-8") as f:
             f.write(ANALYSIS_CFG)
         self.engine = _KataGoProcess(cfg_path, f"/opt/katago/{MODEL_NAME}")
-        # Warm up TensorRT/CUDA kernels on a tiny 1-visit empty query
+        # Warm up CUDA kernels on a tiny 1-visit empty query
+        print("[katago] Running 1-visit CUDA warmup...", flush=True)
         self.engine.query({
             "rules": "japanese",
             "komi": 6.5,
@@ -194,6 +202,7 @@ class KataGoService:
             "analyzeTurns": [0],
             "maxVisits": 1,
         }, expected=1)
+        print(f"[katago] Ready in {time.time() - t0:.1f}s", flush=True)
 
     @modal.exit()
     def shutdown(self):
