@@ -170,6 +170,19 @@ export class TsumegoBoard {
     }
     ctx.restore();
 
+    if (st.shadingCells && st.shadingCells.length) {
+      ctx.save();
+      for (const [sx, sy, d] of st.shadingCells) {
+        if (sx < x1 || sx > x2 || sy < y1 || sy > y2) continue;
+        const px = ox + (sx - x1) * cell;
+        const py = oy + (sy - y1) * cell;
+        const alpha = Math.min(0.42, Math.abs(d) * 0.28);
+        ctx.fillStyle = d > 0 ? `rgba(192, 72, 62, ${alpha.toFixed(2)})` : `rgba(31, 122, 83, ${alpha.toFixed(2)})`;
+        ctx.fillRect(px - cell * 0.48, py - cell * 0.48, cell * 0.96, cell * 0.96);
+      }
+      ctx.restore();
+    }
+
     if (st.zoneBox) {
       const [zx1, zy1, zx2, zy2] = st.zoneBox;
       const rx1 = ox + (Math.max(x1, zx1) - x1) * cell - cell * 0.55;
@@ -349,6 +362,21 @@ export class TsumegoBoard {
         ctx.stroke();
         if (mk.label) {
           ctx.fillStyle = '#fffefa';
+          ctx.font = `800 ${Math.max(9.5 * dpr, cell * 0.34)}px "Space Grotesk Variable", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(mk.label, px, py + 0.5 * dpr);
+        }
+      } else if (mk.kind === 'ring') {
+        ctx.beginPath();
+        ctx.arc(px, py, stoneR * (mk.scale ?? 0.72), 0, Math.PI * 2);
+        if (mk.dashed) ctx.setLineDash([4 * dpr, 3 * dpr]);
+        ctx.strokeStyle = mk.color || '#1f7a53';
+        ctx.lineWidth = 2.4 * dpr;
+        ctx.stroke();
+        if (mk.label) {
+          ctx.setLineDash([]);
+          ctx.fillStyle = mk.color || '#1f7a53';
           ctx.font = `800 ${Math.max(9.5 * dpr, cell * 0.34)}px "Space Grotesk Variable", sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
