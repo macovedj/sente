@@ -267,6 +267,8 @@ export class TsumegoSession {
     this.soundEnabled = opts.soundEnabled ?? true;
 
     this.hintLevel = 0;
+    this.usedHint = false;
+    this.usedSolution = false;
     this.startedAt = Date.now();
     this.recorded = false;
     this.reset();
@@ -425,14 +427,20 @@ export class TsumegoSession {
     if (status === 'fail' && this.soundEnabled) playStoneSound('fail');
     if (!this.recorded && (status === 'ok' || status === 'fail')) {
       this.recorded = true;
+      const durationMs = Date.now() - this.startedAt;
       if (this.onFinish) {
-        this.onFinish(this.problem.id, status === 'ok' ? 'ok' : 'fail', Date.now() - this.startedAt);
+        this.onFinish(this.problem.id, status === 'ok' ? 'ok' : 'fail', durationMs, {
+          clean: status === 'ok' && !this.usedHint && !this.usedSolution,
+          usedHint: this.usedHint || this.usedSolution,
+          durationMs,
+        });
       }
     }
     return true;
   }
 
   showSolution() {
+    this.usedSolution = true;
     this.reset();
     this.status = 'showing_solution';
     let col = this.firstColor;
@@ -450,6 +458,7 @@ export class TsumegoSession {
   }
 
   triggerHint() {
+    this.usedHint = true;
     this.hintLevel = Math.min(2, this.hintLevel + 1);
   }
 

@@ -188,6 +188,7 @@ function formatActivePlayer(player, fallback, isYou) {
 function renderHome() {
   const user = state.session?.user || null;
   const configured = Boolean(state.session?.configured);
+  const dailySummary = tsumego.getDailySummary();
   const games = activeGamesUi.games;
   const yourTurnCount = games.filter(g => g.isYourTurn).length;
   const corrCount = games.filter(g => g.correspondence === true).length;
@@ -311,8 +312,8 @@ function renderHome() {
         <small id="home-game-error" role="status"></small>
       </form>
       <div class="home-shortcuts">
+        <button type="button" class="button outline" data-action="daily-tsumego">${icon('puzzle')} Daily Tsumego (${dailySummary.doneCount}/${dailySummary.totalCount})${dailySummary.streak ? ` · ${dailySummary.streak}d` : ''}</button>
         <button type="button" class="button outline" data-action="local">${icon('board')} Practice Board</button>
-        <button type="button" class="button outline" data-action="tsumego">${icon('puzzle')} Tsumego</button>
         <button type="button" class="button outline" data-action="review">${icon('layers')} AI Review</button>
       </div>
     </section>
@@ -1996,6 +1997,10 @@ app.addEventListener('click',async e=>{
       void tsumego.openOgsScanner();
       break;
     case 'tsumego': setMode('tsumego'); break;
+    case 'daily-tsumego':
+      setMode('tsumego');
+      void tsumego.openDaily();
+      break;
     case 'joseki': setMode('joseki'); break;
     case 'review': setMode('review'); break;
     case 'review-current-game': reviewCurrentGame(); break;

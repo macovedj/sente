@@ -1,5 +1,5 @@
 // GoTogether Service Worker — enables PWA installation and offline local play
-const CACHE_NAME = 'gotogether-shell-v10';
+const CACHE_NAME = 'gotogether-shell-v11';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -23,6 +23,9 @@ const APP_SHELL = [
   '/src/tsumego-engine.js',
   '/src/tsumego-matcher.js',
   '/src/tsumego-missed.js',
+  '/src/tsumego-categories.js',
+  '/src/tsumego-progress.js',
+  '/src/tsumego-relevance.js',
   '/src/tsumego-view.js',
   '/src/tsumego-worker.js',
   '/src/joseki-engine.js',

@@ -313,6 +313,32 @@
 .tsu-badge-ok { background: #e4f3e8; color: #21663c; }
 .tsu-badge-rank { background: #efede6; color: #4d534f; }
 .tsu-badge-recur { background: #e9efea; color: var(--accent); }
+.tsu-badge-cat { background: #e8efe9; color: #214e45; }
+.tsu-badge-srs { background: #efe9fa; color: #563291; }
+.tsu-badge-learning { background: #e8f0f7; color: #24547e; }
+.tsu-badge-improving { background: #e3f2eb; color: #1d6447; }
+.tsu-badge-mastered { background: #d8efe1; color: #145334; }
+.tsu-badge-proven { background: #254f4a; color: #fff; }
+.tsu-rel.rel-critical { background: #fbe5e2; color: #9d271e; }
+.tsu-rel.rel-high { background: #f9eed9; color: #8c500f; }
+.tsu-rel.rel-medium { background: #eaf0ec; color: #2e594f; }
+.tsu-rel.rel-low { background: #f1f0eb; color: #676c68; }
+.tsu-item.daily-done { opacity: 0.78; background: #f6faf7; }
+.tsu-mastery-strip {
+  padding: 11px 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px 14px;
+  background: #faf9f5;
+}
+.tsu-motif-row {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
 
 .tsu-pager {
   padding: 9px 12px;
