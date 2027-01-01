@@ -1,7 +1,7 @@
 // Grounded Gemini LLM coaching helper for GoTogether Conceptual Reviews & What-If variation analysis
 // Sends compact, deterministic KataGo Fact Sheets (never raw 361-cell ownership arrays) and parses strict JSON.
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export function compactFactSheetForPrompt(report) {
   return {

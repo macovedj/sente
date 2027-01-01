@@ -71,8 +71,8 @@ test('callGeminiJson calls Gemini generateContent and parses fenced JSON cleanly
     userQuestion: 'Does R15 work?',
   });
 
-  const out = await callGeminiJson({ apiKey: 'test-key-123', model: 'gemini-2.5-flash', prompt, fetchFn: fakeFetch });
-  assert.match(calledUrl, /models\/gemini-2\.5-flash:generateContent$/);
+  const out = await callGeminiJson({ apiKey: 'test-key-123', model: 'gemini-3.5-flash-lite', prompt, fetchFn: fakeFetch });
+  assert.match(calledUrl, /models\/gemini-3\.5-flash-lite:generateContent$/);
   assert.equal(calledKey, 'test-key-123');
   assert.equal(out.verdict, 'Refuted');
   assert.match(out.explanation, /Q14/);

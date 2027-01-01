@@ -263,7 +263,7 @@ test('review status, live POST /api/review, and POST /api/review/whatif integrat
     KATAGO_API_URL:'https://example--gotogether-katago.modal.run',
     KATAGO_API_TOKEN:'secret-katago-token',
     GEMINI_API_KEY:'secret-gemini-key',
-    GEMINI_MODEL:'gemini-2.5-flash',
+    GEMINI_MODEL:'gemini-3.5-flash-lite',
   };
 
   t.mock.method(globalThis,'fetch',async (url,init)=>{
@@ -330,7 +330,7 @@ test('review status, live POST /api/review, and POST /api/review/whatif integrat
   assert.equal(revData.moments.length,1);
   assert.equal(revData.coaching.headline,'Watch the Big Open Corner');
   assert.equal(revData.moments[0].coaching.title,'Tenuki to D6');
-  assert.equal(revData.poweredBy.llmModel,'gemini-2.5-flash');
+  assert.equal(revData.poweredBy.llmModel,'gemini-3.5-flash-lite');
 
   const wiRes=await worker.fetch(new Request('https://sente.example/api/review/whatif',{
     method:'POST',
