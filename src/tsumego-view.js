@@ -5,6 +5,7 @@ import { createMissedLibrary, MAX_TOP_MISSED } from './tsumego-missed.js';
 import { TSUMEGO_CATEGORIES, TSUMEGO_CATEGORY_MAP, MOTIF_LABELS, classifyProblemLibrary } from './tsumego-categories.js';
 import { recordAttempt, syncGameOutcomesToProgress, getMasteryInfo, summarizeMastery, computeCategorySummary } from './tsumego-progress.js';
 import { buildPlayerProfile, scoreMatchRelevance, scoreLibraryRelevance, createDailyStore } from './tsumego-relevance.js';
+import { YOUTUBE_CHANNELS, formatTimestamp, youtubeTimestampUrl, youtubeEmbedUrl, matchVideosForContext } from './tsumego-videos.js';
 import { isSoundEnabled, setSoundEnabled } from './sound.js';
 
 const PROGRESS_KEY = 'gotogether-tsumego-progress-v1';
@@ -113,7 +114,7 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
   const state = {
     mounted: false,
     active: false,
-    subtab: 'daily', // 'daily' | 'missed' | 'games' | 'library' | 'insights'
+    subtab: 'daily', // 'daily' | 'missed' | 'games' | 'library' | 'videos' | 'insights'
     libLoading: false,
     libError: '',
     books: [],
@@ -121,6 +122,11 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
     problems: [],
     probById: new Map(),
     categoryMap: new Map(),
+    videoLessons: [],
+    vChannel: 'all',
+    vCategory: 'all',
+    vSearch: '',
+    activeVideoClip: null, // currently playing clip in inline embed
     profile: null,
     dailySet: null,
     dailyStreak: 0,
@@ -415,6 +421,13 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
       state.problems = data.problems || [];
       state.probById = new Map(state.problems.map(p => [p.id, p]));
       state.categoryMap = classifyProblemLibrary(state.problems);
+      try {
+        const vRes = await fetch('/data/tsumego/video-lessons.json');
+        if (vRes.ok) {
+          const vData = await vRes.json();
+          state.videoLessons = Array.isArray(vData.segments) ? vData.segments : [];
+        }
+      } catch { /* video catalog is optional */ }
     } catch (err) {
       state.libError = `Could not load tsumego library (${err.message}).`;
     } finally {
@@ -833,6 +846,7 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
     const missedBadge = mountEl.querySelector('#tsu-missed-pill');
     const gamesBadge = mountEl.querySelector('#tsu-games-pill');
     const libBadge = mountEl.querySelector('#tsu-lib-pill');
+    const videosBadge = mountEl.querySelector('#tsu-videos-pill');
     const entries = Object.values(state.progress);
     const solved = entries.filter(v => v.solved > 0).length;
     const summary = summarizeMastery(state.progress);
@@ -846,6 +860,7 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
     if (missedBadge) missedBadge.textContent = String(mStats.totalProblems);
     if (gamesBadge) gamesBadge.textContent = String(state.scanResult?.matches?.length || 0);
     if (libBadge) libBadge.textContent = state.problems.length ? state.problems.length.toLocaleString() : '5,635';
+    if (videosBadge) videosBadge.textContent = String(state.videoLessons.length);
   }
 
   function renderDailyBanner() {
@@ -1156,6 +1171,12 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
     const gamesByPid = getMatchesByPid();
     const sameShapeGames = gamesByPid.get(p.id) || [];
     const motifChips = (meta?.motifs || []).slice(0, 4).map(m => `<span class="tsu-badge tsu-badge-rank">${escape(MOTIF_LABELS[m] || m)}</span>`).join('');
+    const relatedVideos = state.videoLessons.length && meta
+      ? matchVideosForContext(state.videoLessons, { category: meta.category, motifs: meta.motifs || [], limit: 3 })
+      : [];
+    const stagePlayingClip = state.activeVideoClip && relatedVideos.some(v => v.id === state.activeVideoClip.id)
+      ? state.activeVideoClip
+      : null;
     const srsText = mInfo.gameProven
       ? `Proven in OGS game${mInfo.lastGameCorrectName ? ` (${mInfo.lastGameCorrectName})` : ''}`
       : mInfo.isDue
@@ -1267,6 +1288,44 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
             ${sameShapeGames.slice(0, 8).map(om => `<button type="button" data-tsu-jump-match="${escape(om.match_uid)}">${escape(om.game_name)} · M${om.move_num}</button>`).join('')}
           </div>
         </div>` : '')}
+      ${relatedVideos.length ? `
+        <div class="card tsu-context-card tsu-stage-videos">
+          <div class="tsu-stage-videos-head">
+            <span style="font-size:12px;font-weight:750;color:var(--ink)">Video lessons for ${escape(meta?.categoryShort || 'this shape')}</span>
+            <button type="button" class="text-button" data-tsu-cat-videos="${escape(meta?.category || 'all')}">Browse all →</button>
+          </div>
+          ${stagePlayingClip ? `
+            <div class="tsu-embed-card">
+              <div class="tsu-embed-bar">
+                <span><strong>${escape(stagePlayingClip.channelName)}</strong> · ${escape(stagePlayingClip.topic)} (${escape(stagePlayingClip.timestampLabel || formatTimestamp(stagePlayingClip.startSec))})</span>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <a class="tsu-ext-link" href="${escape(youtubeTimestampUrl(stagePlayingClip.videoId, stagePlayingClip.startSec))}" target="_blank" rel="noreferrer">YouTube ↗</a>
+                  <button type="button" class="button outline" style="min-height:26px;padding:0 8px;font-size:11px" data-tsu="close-video">Close</button>
+                </div>
+              </div>
+              <div class="tsu-embed-frame">
+                <iframe src="${escape(youtubeEmbedUrl(stagePlayingClip.videoId, stagePlayingClip.startSec))}" title="${escape(stagePlayingClip.videoTitle)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+              </div>
+            </div>` : ''}
+          <div class="tsu-stage-video-list">
+            ${relatedVideos.map(v => `
+              <div class="tsu-stage-video-row">
+                <div class="tsu-stage-video-info">
+                  <div class="tsu-item-top" style="justify-content:flex-start">
+                    <span class="tsu-badge tsu-badge-channel">${escape(v.channelName)}</span>
+                    <span class="tsu-badge tsu-badge-time">▶ ${escape(v.timestampLabel || formatTimestamp(v.startSec))}</span>
+                    ${(v.concepts || []).slice(0, 2).map(c => `<span class="tsu-badge tsu-badge-rank">${escape(c)}</span>`).join('')}
+                  </div>
+                  <div class="tsu-stage-video-title">${escape(v.topic)}</div>
+                  <div class="tsu-item-meta">${escape(v.videoTitle)}</div>
+                </div>
+                <div class="tsu-stage-video-actions">
+                  <button type="button" class="button outline" style="min-height:30px;padding:0 10px;font-size:11.5px" data-tsu-play-video="${escape(v.id)}">Watch</button>
+                  <a class="tsu-ext-link" href="${escape(youtubeTimestampUrl(v.videoId, v.startSec))}" target="_blank" rel="noreferrer">↗</a>
+                </div>
+              </div>`).join('')}
+          </div>
+        </div>` : ''}
     `;
 
     renderSprintBar();
@@ -1278,6 +1337,104 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
       if (state.session.playUserMove(gx, gy)) renderStage();
     });
     state.board.setState(state.session.toRenderState());
+  }
+
+  function renderVideos() {
+    const el = mountEl.querySelector('#tsu-videos');
+    if (!el) return;
+    const q = state.vSearch.trim().toLowerCase();
+    const matched = matchVideosForContext(state.videoLessons, {
+      category: state.vCategory === 'all' ? null : state.vCategory,
+      profile: state.profile,
+      channelId: state.vChannel,
+      limit: 200,
+      maxPerVideo: 10,
+    }).filter((v) => {
+      if (!q) return true;
+      return (
+        (v.topic || '').toLowerCase().includes(q) ||
+        (v.videoTitle || '').toLowerCase().includes(q) ||
+        (v.channelName || '').toLowerCase().includes(q) ||
+        (v.concepts || []).some((c) => c.toLowerCase().includes(q))
+      );
+    });
+
+    const clip = state.activeVideoClip;
+    const weakNote = state.profile?.topWeakCategories?.length
+      ? `Prioritized for your weak categories: ${state.profile.topWeakCategories.map(c => `<strong>${escape(c.shortLabel)}</strong>`).join(' · ')}`
+      : 'Timestamped tsumego & tactical chapters from Dwyrin, Telegraph Go, and Go Magic — mapped to all 8 tactical categories.';
+
+    el.innerHTML = `
+      <section class="card tsu-scanner">
+        <div class="tsu-scanner-row">
+          <div style="display:grid;gap:3px;flex:1;min-width:240px">
+            <div style="font-size:14.5px;font-weight:750;color:var(--ink)">Timestamped Go YouTube Lessons (${matched.length} clips)</div>
+            <div style="font-size:12px;color:var(--muted)">${weakNote}</div>
+          </div>
+          <div class="tsu-scan-meta" style="gap:6px">
+            <select id="tsu-v-channel" class="tsu-select" aria-label="Filter by YouTube channel">
+              <option value="all" ${state.vChannel === 'all' ? 'selected' : ''}>All 3 Channels</option>
+              ${YOUTUBE_CHANNELS.map(ch => `<option value="${escape(ch.id)}" ${state.vChannel === ch.id ? 'selected' : ''}>${escape(ch.name)}</option>`).join('')}
+            </select>
+            <select id="tsu-v-category" class="tsu-select" aria-label="Filter by tactical category">
+              <option value="all" ${state.vCategory === 'all' ? 'selected' : ''}>All 8 Categories</option>
+              ${TSUMEGO_CATEGORIES.map(c => `<option value="${escape(c.id)}" ${state.vCategory === c.id ? 'selected' : ''}>${escape(c.label)}</option>`).join('')}
+            </select>
+            <input id="tsu-v-search" class="tsu-input" type="search" placeholder="Search topic, ko, squeeze…" value="${escape(state.vSearch)}" />
+          </div>
+        </div>
+      </section>
+
+      ${clip ? `
+        <section class="card tsu-embed-card" style="margin-bottom:18px">
+          <div class="tsu-embed-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="tsu-badge tsu-badge-channel">${escape(clip.channelName)}</span>
+              <span class="tsu-badge tsu-badge-time">▶ ${escape(clip.timestampLabel || formatTimestamp(clip.startSec))}</span>
+              <span class="tsu-badge tsu-badge-cat">${escape(clip.categoryShort || clip.category)}</span>
+              <strong>${escape(clip.topic)}</strong>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <a class="tsu-ext-link" href="${escape(youtubeTimestampUrl(clip.videoId, clip.startSec))}" target="_blank" rel="noreferrer">Open on YouTube ↗</a>
+              <button type="button" class="button outline" style="min-height:28px;padding:0 10px;font-size:11.5px" data-tsu="close-video">Close player</button>
+            </div>
+          </div>
+          <div class="tsu-embed-frame">
+            <iframe src="${escape(youtubeEmbedUrl(clip.videoId, clip.startSec))}" title="${escape(clip.videoTitle)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+          </div>
+          <div class="tsu-embed-foot">
+            <span>${escape(clip.videoTitle)}${clip.publishedAt ? ` · ${escape(clip.publishedAt)}` : ''}</span>
+            <button type="button" class="button primary" style="min-height:30px;padding:0 11px;font-size:11.5px" data-tsu-cat-sprint="${escape(clip.category)}">Drill ${escape(clip.categoryShort || 'Category')} →</button>
+          </div>
+        </section>` : ''}
+
+      ${matched.length ? `
+        <div class="tsu-videos-grid">
+          ${matched.map((v) => {
+            const active = clip?.id === v.id ? ' active-video' : '';
+            const ts = v.timestampLabel || formatTimestamp(v.startSec);
+            return `<article class="card tsu-video-card${active}">
+              <div class="tsu-item-top" style="justify-content:flex-start">
+                <span class="tsu-badge tsu-badge-channel">${escape(v.channelName)}</span>
+                <span class="tsu-badge tsu-badge-time">▶ ${escape(ts)}</span>
+                <span class="tsu-badge tsu-badge-cat">${escape(v.categoryShort || v.category)}</span>
+              </div>
+              <h4 class="tsu-video-topic">${escape(v.topic)}</h4>
+              <p class="tsu-video-title">${escape(v.videoTitle)}</p>
+              ${(v.concepts?.length || v.matchReasons?.length) ? `
+                <div class="tsu-item-meta">
+                  ${(v.matchReasons || []).slice(0, 1).map(r => `<span class="tsu-badge tsu-badge-improving">${escape(r)}</span>`).join('')}
+                  ${(v.concepts || []).slice(0, 3).map(c => `<span class="tsu-badge tsu-badge-rank">${escape(c)}</span>`).join('')}
+                </div>` : ''}
+              <div class="tsu-book-actions" style="margin-top:auto">
+                <button type="button" class="button primary" data-tsu-play-video="${escape(v.id)}">Watch at ${escape(ts)}</button>
+                <button type="button" class="button outline" data-tsu-cat-sprint="${escape(v.category)}">Drill</button>
+                <a class="tsu-ext-link" href="${escape(youtubeTimestampUrl(v.videoId, v.startSec))}" target="_blank" rel="noreferrer">YouTube ↗</a>
+              </div>
+            </article>`;
+          }).join('')}
+        </div>` : `<div class="card tsu-empty">No indexed video lessons match your current filters.</div>`}
+    `;
   }
 
   function renderInsights() {
@@ -1359,6 +1516,10 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
             <div class="tsu-book-actions">
               <button type="button" class="button primary" data-tsu-cat-sprint="${escape(c.id)}">Drill Category</button>
               <button type="button" class="button outline" data-tsu-cat-browse="${escape(c.id)}">Browse</button>
+              ${(() => {
+                const vCount = state.videoLessons.filter(v => v.category === c.id || (v.secondaryCategories || []).includes(c.id)).length;
+                return vCount ? `<button type="button" class="button outline" data-tsu-cat-videos="${escape(c.id)}">Videos (${vCount})</button>` : '';
+              })()}
             </div>
           </div>`;
         }).join('')}
@@ -1476,6 +1637,7 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
             <button type="button" class="${state.subtab === 'missed' ? 'active' : ''}" data-tsu-tab="missed">Top 100 Missed <span class="tsu-pill" id="tsu-missed-pill">0</span></button>
             <button type="button" class="${state.subtab === 'games' ? 'active' : ''}" data-tsu-tab="games">From OGS Games <span class="tsu-pill" id="tsu-games-pill">0</span></button>
             <button type="button" class="${state.subtab === 'library' ? 'active' : ''}" data-tsu-tab="library">Library <span class="tsu-pill" id="tsu-lib-pill">5,635</span></button>
+            <button type="button" class="${state.subtab === 'videos' ? 'active' : ''}" data-tsu-tab="videos">Video Lessons <span class="tsu-pill" id="tsu-videos-pill">0</span></button>
             <button type="button" class="${state.subtab === 'insights' ? 'active' : ''}" data-tsu-tab="insights">Categories &amp; Mastery</button>
           </div>
           <div class="tsu-stats-strip">
@@ -1600,6 +1762,8 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
           </section>
           <section id="tsu-stage" class="tsu-stage"></section>
         </div>
+      ` : state.subtab === 'videos' ? `
+        <section id="tsu-videos"></section>
       ` : `
         <section id="tsu-insights"></section>
       `}
@@ -1635,6 +1799,8 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
     } else if (state.subtab === 'library') {
       renderLibraryList();
       renderStage();
+    } else if (state.subtab === 'videos') {
+      renderVideos();
     } else {
       renderInsights();
     }
@@ -1698,6 +1864,21 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
       applyLibraryFilter();
       renderAll();
       if (state.filteredProblems.length) await selectLibraryProblem(state.filteredProblems[0].id);
+      return;
+    }
+    if (btn.dataset.tsuCatVideos) {
+      state.subtab = 'videos';
+      state.vCategory = btn.dataset.tsuCatVideos;
+      state.vChannel = 'all';
+      state.vSearch = '';
+      renderAll();
+      return;
+    }
+    if (btn.dataset.tsuPlayVideo) {
+      const clip = state.videoLessons.find((v) => v.id === btn.dataset.tsuPlayVideo) || null;
+      state.activeVideoClip = clip;
+      if (state.subtab === 'videos') renderVideos();
+      else renderStage();
       return;
     }
     if (btn.dataset.tsuOpenProb) {
@@ -1764,6 +1945,11 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
     }
 
     switch (btn.dataset.tsu) {
+      case 'close-video':
+        state.activeVideoClip = null;
+        if (state.subtab === 'videos') renderVideos();
+        else renderStage();
+        break;
       case 'regen-daily':
         rebuildProfileAndDaily({ forceDaily: true });
         state.selectedDailyPid = null;
@@ -1865,6 +2051,8 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
     else if (id === 'tsu-l-rank') { state.lRank = e.target.value; state.lPage = 1; applyLibraryFilter(); renderLibraryList(); }
     else if (id === 'tsu-l-type') { state.lType = e.target.value; state.lPage = 1; applyLibraryFilter(); renderLibraryList(); }
     else if (id === 'tsu-l-status') { state.lStatus = e.target.value; state.lPage = 1; applyLibraryFilter(); renderLibraryList(); }
+    else if (id === 'tsu-v-channel') { state.vChannel = e.target.value; renderVideos(); }
+    else if (id === 'tsu-v-category') { state.vCategory = e.target.value; renderVideos(); }
     else if (id === 'tsu-scan-limit') { state.scanLimit = Number(e.target.value) || 50; }
   });
 
@@ -1874,6 +2062,9 @@ export function createTsumegoController({ mountEl, getSession, getHistoryGames =
       state.lPage = 1;
       applyLibraryFilter();
       renderLibraryList();
+    } else if (e.target.id === 'tsu-v-search') {
+      state.vSearch = e.target.value;
+      renderVideos();
     } else if (e.target.id === 'tsu-scan-user') {
       state.scanUsername = e.target.value;
     }

@@ -339,6 +339,106 @@
   padding-top: 4px;
   border-top: 1px dashed var(--line);
 }
+.tsu-badge-channel { background: #222625; color: #fff; }
+.tsu-badge-time { background: #fbe9e7; color: #a8332a; font-variant-numeric: tabular-nums; }
+.tsu-videos-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 14px;
+}
+.tsu-video-card {
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tsu-video-card.active-video {
+  border-color: var(--accent);
+  background: #f2f7f4;
+}
+.tsu-video-topic {
+  margin: 0;
+  font-family: 'Space Grotesk Variable', sans-serif;
+  font-size: 16px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.tsu-video-title {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.tsu-embed-card {
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+  background: #faf9f5;
+  border-color: #c2d4ca;
+}
+.tsu-embed-bar, .tsu-embed-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.tsu-embed-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #141716;
+}
+.tsu-embed-frame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.tsu-stage-videos {
+  display: grid;
+  gap: 10px;
+}
+.tsu-stage-videos-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tsu-stage-video-list {
+  display: grid;
+  gap: 7px;
+}
+.tsu-stage-video-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid #eceae2;
+  border-radius: 8px;
+  background: #faf9f5;
+}
+.tsu-stage-video-info {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.tsu-stage-video-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.tsu-stage-video-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
 
 .tsu-pager {
   padding: 9px 12px;
